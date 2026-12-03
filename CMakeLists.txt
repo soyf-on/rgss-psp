@@ -13,6 +13,7 @@ set(MRBC ${MRUBY_BUILD}/host/bin/mrbc)
 set(RUBY_SOURCES
   ${CMAKE_SOURCE_DIR}/ruby/kernel.rb
   ${CMAKE_SOURCE_DIR}/ruby/compat.rb
+  ${CMAKE_SOURCE_DIR}/ruby/font.rb
   ${CMAKE_SOURCE_DIR}/ruby/main.rb
 )
 add_custom_command(
@@ -26,7 +27,11 @@ set(CORE_SOURCES
   src/rgss/rgss.c
   src/rgss/types.c
   src/rgss/bitmap.c
+  src/rgss/text.c
+  src/rgss/drawable.c
+  src/rgss/viewport.c
   src/rgss/sprite.c
+  src/rgss/window.c
   src/rgss/graphics.c
   src/rgss/input.c
   ${CMAKE_BINARY_DIR}/main_rb.c
@@ -36,7 +41,8 @@ if(PSP)
   set(MRUBY_TARGET psp)
   add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/compat.c)
   target_compile_options(rgss_psp PRIVATE -G0)
-  target_link_libraries(rgss_psp PRIVATE pspgu pspge pspdisplay pspctrl)
+  target_include_directories(rgss_psp PRIVATE ${PSPDEV}/psp/include/freetype2)
+  target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl)
   create_pbp_file(
     TARGET rgss_psp
     TITLE "RGSS PSP"
@@ -45,8 +51,9 @@ if(PSP)
 else()
   set(MRUBY_TARGET desktop)
   find_package(SDL2 REQUIRED)
+  find_package(Freetype REQUIRED)
   add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
-  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2)
+  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype)
 endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)

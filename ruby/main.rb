@@ -1,76 +1,85 @@
-# Engine test scene (temporary, until we run real game scripts). Exercises
-# Bitmap loading and drawing, Sprite options, Graphics and Input.
-#   d-pad: move   L/R: scroll backdrop   ○: toggle zoom   ✕: fade out/in
+# Engine test scene (temporary, until we run real game scripts): windows,
+# text, viewports, plus the sprite features from before.
+#   up/down: move cursor   ○: open/close the side window   ✕: fade out/in
+#   L/R: scroll the viewport's backdrop
 
 puts "rgss-psp test scene, mruby #{MRUBY_VERSION}"
+puts "font found: #{Font.exist?("DejaVu Sans")}"
 
-backdrop = Sprite.new
+skin = Bitmap.new("Graphics/System/Window")
+
+# Backdrop inside a viewport: only the top part of the screen shows it.
+view = Viewport.new(0, 0, Graphics.width, 150)
+backdrop = Sprite.new(view)
 backdrop.bitmap = Bitmap.new("Graphics/Pictures/test_backdrop")
-backdrop.z = 0
 
-# A bitmap drawn entirely by code: gradient, fills, pixels, blt with opacity.
-panel_bmp = Bitmap.new(120, 72)
-panel_bmp.gradient_fill_rect(panel_bmp.rect, Color.new(20, 20, 60, 230), Color.new(80, 20, 90, 230), true)
-panel_bmp.fill_rect(0, 0, 120, 2, Color.new(255, 255, 255))
-panel_bmp.fill_rect(Rect.new(0, 70, 120, 2), Color.new(255, 255, 255))
-hero_bmp = Bitmap.new("Graphics/Pictures/test_hero.png")
-panel_bmp.blt(8, 12, hero_bmp, hero_bmp.rect)
-panel_bmp.blt(44, 12, hero_bmp, hero_bmp.rect, 128)
-panel_bmp.stretch_blt(Rect.new(80, 6, 32, 64), hero_bmp, Rect.new(0, 0, 32, 32))
-(0...120).step(3) { |x| panel_bmp.set_pixel(x, 66, Color.new(255, 255, 0)) }
-c = panel_bmp.get_pixel(16, 24)
-puts "pixel check: #{c}"
-panel = Sprite.new
-panel.bitmap = panel_bmp
-panel.x, panel.y, panel.z = 352, 8, 50
+hero = Sprite.new(view)
+hero.bitmap = Bitmap.new("Graphics/Pictures/test_hero")
+hero.ox, hero.oy = 16, 48
+hero.x, hero.y, hero.z = 60, 170, 10   # feet below the viewport edge get clipped
 
-hero = Sprite.new
-hero.bitmap = hero_bmp
-hero.ox, hero.oy = 16, 48 # feet at (x, y), like RPG Maker characters
-hero.x, hero.y, hero.z = 240, 200, 10
-hero.bush_depth = 12      # bottom 12 px half transparent
+# Command window, like a title menu.
+commands = ["New Game", "Continue", "Options", "Shutdown"]
+cmd = Window.new(16, 160, 160, 24 * commands.size + 24)
+cmd.windowskin = skin
+cmd.contents = Bitmap.new(cmd.width - 24, cmd.height - 24)
+commands.each_with_index do |c, i|
+  cmd.contents.font.color = skin.get_pixel(64 + (i == 2 ? 2 : 0) * 8, 96) # swatch colours
+  cmd.contents.draw_text(4, i * 24, cmd.contents.width - 8, 24, c)
+end
+index = 0
 
-glow = Sprite.new
-glow.bitmap = Bitmap.new("Graphics/Pictures/test_glow")
-glow.ox = glow.oy = 32
-glow.blend_type = 1       # additive
-glow.z = 20
+# Message window with the pause sign, text styles and alignment.
+msg = Window.new(192, 160, 272, 96)
+msg.windowskin = skin
+msg.contents = Bitmap.new(msg.width - 24, msg.height - 24)
+msg.contents.font.size = 18
+msg.contents.draw_text(0, 0, 248, 20, "Left aligned, outlined")
+msg.contents.font.bold = true
+msg.contents.font.color = Color.new(255, 220, 120)
+msg.contents.draw_text(0, 20, 248, 20, "Centered bold", 1)
+msg.contents.font.bold = false
+msg.contents.font.italic = true
+msg.contents.font.outline = false
+msg.contents.font.shadow = true
+msg.contents.draw_text(0, 40, 248, 20, "Right, italic + shadow", 2)
+msg.contents.font.italic = false
+msg.contents.font.shadow = false
+msg.contents.font.outline = true
+msg.contents.font.color = Color.new(153, 204, 255)
+msg.contents.draw_text(0, 56, 120, 20, "This line is too long and gets squeezed")
+msg.pause = true
+puts "text_size: #{msg.contents.text_size("Hello")}"
 
-# Same z as hero but created later: must draw on top of hero.
-marker = Sprite.new
-marker.bitmap = Bitmap.new(6, 6)
-marker.bitmap.fill_rect(marker.bitmap.rect, Color.new(255, 0, 0))
-marker.z = 10
+# Side window that animates open/closed; scrollable contents (shows arrows).
+side = Window.new(320, 8, 150, 120)
+side.windowskin = skin
+side.contents = Bitmap.new(126, 200)
+10.times { |i| side.contents.draw_text(0, i * 20, 126, 20, "Item #{i + 1}") }
+side.oy = 20
+side.openness = 0
+opening = true
 
 loop do
   Graphics.update
   Input.update
+  cmd.update
+  msg.update
+  side.update
 
-  case Input.dir8
-  when 4, 7, 1 then hero.mirror = true
-  when 6, 9, 3 then hero.mirror = false
-  end
-  dx = { 1 => -1, 4 => -1, 7 => -1, 3 => 1, 6 => 1, 9 => 1 }[Input.dir8] || 0
-  dy = { 7 => -1, 8 => -1, 9 => -1, 1 => 1, 2 => 1, 3 => 1 }[Input.dir8] || 0
-  hero.x += dx * 2
-  hero.y += dy * 2
+  index = (index + 1) % commands.size if Input.repeat?(:DOWN)
+  index = (index - 1) % commands.size if Input.repeat?(:UP)
+  cmd.cursor_rect.set(0, index * 24, cmd.contents.width, 24)
 
-  backdrop.ox = [backdrop.ox - 4, 0].max if Input.press?(:L)
-  backdrop.ox = [backdrop.ox + 4, 640 - Graphics.width].min if Input.press?(Input::R)
-
-  if Input.trigger?(:C)
-    z = hero.zoom_x == 1.0 ? 2.0 : 1.0
-    hero.zoom_x = hero.zoom_y = z
-  end
+  opening = !opening if Input.trigger?(:C)
+  side.openness += opening ? 24 : -24
 
   if Input.trigger?(:B)
     Graphics.fadeout(20)
     Graphics.fadein(20)
   end
 
-  t = Graphics.frame_count
-  glow.x = hero.x + (Math.cos(t * 0.05) * 40).to_i
-  glow.y = hero.y - 24 + (Math.sin(t * 0.05) * 20).to_i
-  glow.opacity = 160 + (Math.sin(t * 0.1) * 90).to_i
-  marker.x, marker.y = hero.x - 3, hero.y - 30
+  view.ox = [view.ox - 4, 0].max if Input.press?(:L)
+  view.ox = [view.ox + 4, 640 - Graphics.width].min if Input.press?(:R)
+  hero.x = 60 + view.ox # stays in place on screen while the backdrop scrolls
 end

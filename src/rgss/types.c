@@ -6,6 +6,7 @@
 #include <mruby/string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 const struct mrb_data_type rgss_rect_type = { "Rect", mrb_free };
 const struct mrb_data_type rgss_color_type = { "Color", mrb_free };
@@ -193,6 +194,28 @@ mrb_value rgss_tone_new(mrb_state *mrb, double r, double g, double b, double gra
 RColor *rgss_get_color(mrb_state *mrb, mrb_value v) { return (RColor *)quad_get(mrb, v, &color_kind); }
 RTone *rgss_get_tone(mrb_state *mrb, mrb_value v) { return (RTone *)quad_get(mrb, v, &tone_kind); }
 
+// --- dup / clone -----------------------------------------------------------
+// The copy starts with no struct; give it its own copy of the original's.
+
+static mrb_value copy_data(mrb_state *mrb, mrb_value self, const struct mrb_data_type *type, size_t size) {
+    mrb_value orig;
+    mrb_get_args(mrb, "o", &orig);
+    if (mrb_obj_equal(mrb, self, orig)) return self;
+    void *src = mrb_data_get_ptr(mrb, orig, type);
+    if (!src) mrb_raisef(mrb, E_TYPE_ERROR, "expected %s", type->struct_name);
+    void *dst = DATA_PTR(self);
+    if (!dst || DATA_TYPE(self) != type) {
+        dst = mrb_malloc(mrb, size);
+        mrb_data_init(self, dst, type);
+    }
+    memcpy(dst, src, size);
+    return self;
+}
+
+static mrb_value rect_copy(mrb_state *mrb, mrb_value self) { return copy_data(mrb, self, &rgss_rect_type, sizeof(RRect)); }
+static mrb_value color_copy(mrb_state *mrb, mrb_value self) { return copy_data(mrb, self, &rgss_color_type, sizeof(RColor)); }
+static mrb_value tone_copy(mrb_state *mrb, mrb_value self) { return copy_data(mrb, self, &rgss_tone_type, sizeof(RTone)); }
+
 // --- Setup ---------------------------------------------------------------
 
 void rgss_init_types(mrb_state *mrb) {
@@ -200,6 +223,7 @@ void rgss_init_types(mrb_state *mrb) {
     MRB_SET_INSTANCE_TT(rect_class, MRB_TT_DATA);
     mrb_define_method(mrb, rect_class, "initialize", rect_init, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, rect_class, "set", rect_set, MRB_ARGS_OPT(4));
+    mrb_define_method(mrb, rect_class, "initialize_copy", rect_copy, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, rect_class, "empty", rect_empty, MRB_ARGS_NONE());
     mrb_define_method(mrb, rect_class, "==", rect_eq, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, rect_class, "to_s", rect_to_s, MRB_ARGS_NONE());
@@ -213,6 +237,7 @@ void rgss_init_types(mrb_state *mrb) {
     MRB_SET_INSTANCE_TT(color_class, MRB_TT_DATA);
     mrb_define_method(mrb, color_class, "initialize", color_init, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, color_class, "set", color_set, MRB_ARGS_OPT(4));
+    mrb_define_method(mrb, color_class, "initialize_copy", color_copy, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, color_class, "==", color_eq, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, color_class, "to_s", color_to_s, MRB_ARGS_NONE());
     mrb_define_method(mrb, color_class, "inspect", color_to_s, MRB_ARGS_NONE());
@@ -221,6 +246,7 @@ void rgss_init_types(mrb_state *mrb) {
     MRB_SET_INSTANCE_TT(tone_class, MRB_TT_DATA);
     mrb_define_method(mrb, tone_class, "initialize", tone_init, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, tone_class, "set", tone_set, MRB_ARGS_OPT(4));
+    mrb_define_method(mrb, tone_class, "initialize_copy", tone_copy, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, tone_class, "==", tone_eq, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, tone_class, "to_s", tone_to_s, MRB_ARGS_NONE());
     mrb_define_method(mrb, tone_class, "inspect", tone_to_s, MRB_ARGS_NONE());

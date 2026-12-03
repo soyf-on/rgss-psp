@@ -269,22 +269,6 @@ static mrb_value bitmap_set_pixel(mrb_state *mrb, mrb_value self) {
 
 // --- Copying ---------------------------------------------------------------
 
-// Draws src over dst ("source over" compositing), with src alpha scaled by
-// opacity (0-255). Both colours are straight alpha.
-static inline uint32_t blend_over(uint32_t dst, uint32_t src, int opacity) {
-    int sa = PX_A(src) * opacity / 255;
-    if (sa == 0) return dst;
-    if (sa == 255) return src;
-    int da = PX_A(dst);
-    int oa = sa + da * (255 - sa) / 255;
-    if (oa == 0) return 0;
-    int dw = da * (255 - sa) / 255; // destination's remaining weight
-    return PX((PX_R(src) * sa + PX_R(dst) * dw) / oa,
-              (PX_G(src) * sa + PX_G(dst) * dw) / oa,
-              (PX_B(src) * sa + PX_B(dst) * dw) / oa,
-              oa);
-}
-
 // Copies src_rect of src to (dx, dy), scaled to dw x dh (nearest neighbour).
 static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
                  Bitmap *src, RRect sr, int opacity) {

@@ -4,8 +4,9 @@ An RGSS3 (RPG Maker VX Ace) runtime for the Sony PSP, built on
 [mruby](https://github.com/mruby/mruby) and the PSP's GU graphics library.
 The first target game is **Black Souls**.
 
-> **Status: early groundwork.** First RGSS classes work (`Bitmap`, `Sprite`,
-> `Rect`, `Color`, `Tone`, `Graphics`, `Input`), shown by a test scene.
+> **Status: early groundwork.** Core RGSS classes work (`Bitmap` incl. text,
+> `Font`, `Sprite`, `Viewport`, `Window`, `Rect`, `Color`, `Tone`, `Graphics`,
+> `Input`), shown by a test scene.
 > It does not run any game yet.
 
 ## No game files here
@@ -50,7 +51,7 @@ This produces:
 | `src/main.c` | Startup: mruby setup, runs the Ruby side |
 | `src/rgss/` | The RGSS classes, in C |
 | `ruby/` | Ruby side: printing, MRI compatibility, test scene (precompiled to bytecode) |
-| `testgame/` | Our own generated test images (`tools/make_test_assets.py`) |
+| `testgame/` | Test data: our own generated images (`tools/make_test_assets.py`) and the DejaVu Sans font (free license, see `testgame/Fonts/`) |
 | `tools/` | Dev helpers (`shot.py` screenshots the desktop build, `ppsspp.sh` runs the EBOOT in PPSSPP and prints its log) |
 | `build_config/psp.rb` | mruby cross-build config |
 | `vendor/mruby` | mruby (submodule) |
@@ -58,7 +59,7 @@ This produces:
 ## Roadmap
 
 1. ~~Toolchain + mruby on PSP~~, ~~desktop build~~
-2. RGSS3 classes: ~~`Bitmap`~~, ~~`Sprite`~~ (basic), `Viewport`, `Window`, `Tilemap`, `Plane`, text
+2. RGSS3 classes: ~~`Bitmap`~~, ~~`Sprite`~~ (basic), ~~`Viewport`~~, ~~`Window`~~, ~~text~~, `Tilemap`, `Plane`, `Table`
 3. ~~`Input`~~, `Audio`, ~~`Graphics`~~ (basic), `RPG::*` data + `Marshal` loading
 4. PC converter (assets downsized/re-encoded for PSP memory)
 5. Fitting a 544×416 game on a 480×272 screen

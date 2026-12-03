@@ -1,7 +1,6 @@
-// Sprite: shows (part of) a Bitmap on screen. Every live sprite is kept in a
-// list; Graphics.update draws them all, sorted by z.
+// Sprite: shows (part of) a Bitmap on screen, optionally inside a Viewport.
 //
-// Not implemented yet: viewport, angle, wave, color/tone/flash tinting.
+// Not implemented yet: angle, wave, color/tone/flash tinting.
 #include "rgss.h"
 
 #include <mruby/class.h>
@@ -9,18 +8,17 @@
 #include <stdlib.h>
 
 typedef struct Sprite {
-    struct Sprite *prev, *next; // live sprite list
-    unsigned id;                // creation order: breaks z ties like RGSS
+    Drawable base; // must be first; holds z and viewport
     int disposed;
 
     // Cached pointers into objects held by this sprite's instance variables
-    // (@bitmap, @src_rect, @color, @tone), which keep them alive.
+    // (@bitmap, @src_rect, @color, @tone, @viewport), which keep them alive.
     Bitmap *bitmap;
     RRect *src_rect;
     RColor *color;
     RTone *tone;
 
-    int x, y, z, ox, oy;
+    int x, y, ox, oy;
     double zoom_x, zoom_y, angle;
     int wave_amp, wave_length, wave_speed;
     double wave_phase;
@@ -28,19 +26,11 @@ typedef struct Sprite {
     int bush_depth, bush_opacity, opacity, blend_type;
 } Sprite;
 
-static Sprite *sprite_list;
-static unsigned next_id;
-
-static void list_remove(Sprite *s) {
-    if (s->prev) s->prev->next = s->next;
-    else if (sprite_list == s) sprite_list = s->next;
-    if (s->next) s->next->prev = s->prev;
-    s->prev = s->next = NULL;
-}
+static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
 static void sprite_free(mrb_state *mrb, void *p) {
     Sprite *s = p;
-    list_remove(s);
+    if (!s->disposed) drawable_unlink(&s->base);
     mrb_free(mrb, s);
 }
 
@@ -60,8 +50,9 @@ static mrb_value sprite_init(mrb_state *mrb, mrb_value self) {
     mrb_value viewport = mrb_nil_value();
     mrb_get_args(mrb, "|o", &viewport);
 
+    Viewport *vp = rgss_get_viewport(mrb, viewport);
     Sprite *s = mrb_calloc(mrb, 1, sizeof *s);
-    s->id = next_id++;
+    s->base.viewport = vp;
     s->zoom_x = s->zoom_y = 1.0;
     s->visible = 1;
     s->opacity = 255;
@@ -81,9 +72,7 @@ static mrb_value sprite_init(mrb_state *mrb, mrb_value self) {
     s->color = DATA_PTR(c);
     s->tone = DATA_PTR(t);
 
-    s->next = sprite_list;
-    if (sprite_list) sprite_list->prev = s;
-    sprite_list = s;
+    drawable_link(&s->base, draw_sprite);
     return self;
 }
 
@@ -91,7 +80,7 @@ static mrb_value sprite_dispose(mrb_state *mrb, mrb_value self) {
     Sprite *s = DATA_PTR(self);
     if (s && !s->disposed) {
         s->disposed = 1;
-        list_remove(s);
+        drawable_unlink(&s->base);
         s->bitmap = NULL;
         mrb_iv_set(mrb, self, IV("@bitmap"), mrb_nil_value());
     }
@@ -168,9 +157,10 @@ static mrb_value sprite_get_viewport(mrb_state *mrb, mrb_value self) {
 }
 
 static mrb_value sprite_set_viewport(mrb_state *mrb, mrb_value self) {
-    get_sprite(mrb, self);
+    Sprite *s = get_sprite(mrb, self);
     mrb_value v;
     mrb_get_args(mrb, "o", &v);
+    s->base.viewport = rgss_get_viewport(mrb, v);
     mrb_iv_set(mrb, self, IV("@viewport"), v);
     return v;
 }
@@ -187,11 +177,19 @@ static mrb_value sprite_set_viewport(mrb_state *mrb, mrb_value self) {
         get_sprite(mrb, self)->name = clamp_int((int)v, lo, hi);               \
         return mrb_fixnum_value(v);                                            \
     }
-INT_FIELD(x, INT32_MIN, INT32_MAX) INT_FIELD(y, INT32_MIN, INT32_MAX) INT_FIELD(z, INT32_MIN, INT32_MAX)
+INT_FIELD(x, INT32_MIN, INT32_MAX) INT_FIELD(y, INT32_MIN, INT32_MAX)
 INT_FIELD(ox, INT32_MIN, INT32_MAX) INT_FIELD(oy, INT32_MIN, INT32_MAX)
 INT_FIELD(bush_depth, 0, INT32_MAX) INT_FIELD(bush_opacity, 0, 255)
 INT_FIELD(opacity, 0, 255) INT_FIELD(blend_type, 0, 2)
 INT_FIELD(wave_amp, INT32_MIN, INT32_MAX) INT_FIELD(wave_length, INT32_MIN, INT32_MAX) INT_FIELD(wave_speed, INT32_MIN, INT32_MAX)
+
+static mrb_value sprite_get_z(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(get_sprite(mrb, self)->base.z); }
+static mrb_value sprite_set_z(mrb_state *mrb, mrb_value self) {
+    mrb_int v;
+    mrb_get_args(mrb, "i", &v);
+    get_sprite(mrb, self)->base.z = (int)v;
+    return mrb_fixnum_value(v);
+}
 
 #define FLOAT_FIELD(name)                                                      \
     static mrb_value sprite_get_##name(mrb_state *mrb, mrb_value self) {       \
@@ -226,12 +224,6 @@ static mrb_value sprite_update(mrb_state *mrb, mrb_value self) { get_sprite(mrb,
 
 // --- Rendering --------------------------------------------------------------
 
-static int cmp_sprites(const void *a, const void *b) {
-    const Sprite *x = *(Sprite *const *)a, *y = *(Sprite *const *)b;
-    if (x->z != y->z) return x->z < y->z ? -1 : 1;
-    return x->id < y->id ? -1 : x->id > y->id;
-}
-
 // Draws rows [y0, y1) of the clipped source rect with the given opacity.
 static void draw_part(Sprite *s, RRect src, float dx, float dy, int y0, int y1, int opacity) {
     if (y1 <= y0 || opacity <= 0) return;
@@ -245,7 +237,8 @@ static void draw_part(Sprite *s, RRect src, float dx, float dy, int y0, int y1, 
     plat_draw_tex(s->bitmap->tex, &d);
 }
 
-static void draw_sprite(Sprite *s) {
+static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
+    Sprite *s = (Sprite *)d;
     Bitmap *b = s->bitmap;
     if (!b || !b->tex || !s->visible || s->opacity == 0) return;
     if (s->zoom_x <= 0 || s->zoom_y <= 0) return;
@@ -259,28 +252,14 @@ static void draw_sprite(Sprite *s) {
     if (src.y + src.height > b->height) src.height = b->height - src.y;
     if (src.width <= 0 || src.height <= 0) return;
 
-    float dx = s->x + (cut_left - s->ox) * (float)s->zoom_x;
-    float dy = s->y + (cut_top - s->oy) * (float)s->zoom_y;
+    float dx = off_x + s->x + (cut_left - s->ox) * (float)s->zoom_x;
+    float dy = off_y + s->y + (cut_top - s->oy) * (float)s->zoom_y;
 
     // Bush effect: the bottom bush_depth rows are drawn more transparent.
     int bush_from = src.height - s->bush_depth;
     if (bush_from < 0) bush_from = 0;
     draw_part(s, src, dx, dy, 0, bush_from, s->opacity);
     draw_part(s, src, dx, dy, bush_from, src.height, s->opacity * s->bush_opacity / 255);
-}
-
-void rgss_sprites_render(mrb_state *mrb) {
-    int n = 0;
-    for (Sprite *s = sprite_list; s; s = s->next) n++;
-    if (n == 0) return;
-
-    Sprite **order = malloc(n * sizeof *order);
-    if (!order) return;
-    int i = 0;
-    for (Sprite *s = sprite_list; s; s = s->next) order[i++] = s;
-    qsort(order, n, sizeof *order, cmp_sprites);
-    for (i = 0; i < n; i++) draw_sprite(order[i]);
-    free(order);
 }
 
 // --- Setup ------------------------------------------------------------------

@@ -39,6 +39,40 @@ extern const struct mrb_data_type rgss_bitmap_type;
 // Returns NULL if `v` is nil. Raises RGSSError if disposed.
 Bitmap *rgss_get_bitmap(mrb_state *mrb, mrb_value v, int allow_nil);
 
+// --- Drawables -----------------------------------------------------------
+// Everything that appears on screen (Sprite, Window, Viewport, ...) embeds a
+// Drawable as its first member. Graphics.update draws all linked drawables
+// sorted by z (ties: creation order). A Viewport draws its own children,
+// clipped to its rect.
+
+typedef struct Viewport Viewport;
+typedef struct Drawable Drawable;
+
+struct Drawable {
+    Drawable *prev, *next; // all live drawables
+    unsigned id;           // creation order
+    int z;
+    Viewport *viewport;    // NULL = directly on screen
+    // Draws the object shifted by (off_x, off_y) (the viewport's position).
+    void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
+};
+
+// Call once when the object is created / disposed (or freed).
+void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int));
+void drawable_unlink(Drawable *d);
+
+// Draws everything; called by Graphics.update.
+void rgss_render_all(mrb_state *mrb);
+// Draws the drawables inside `vp` (NULL = top level), shifted by the offset.
+void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y);
+
+// Nested clipping: push intersects with the current clip rect, pop restores it.
+void rgss_clip_push(int x, int y, int w, int h);
+void rgss_clip_pop(void);
+
+// Unwraps a Viewport argument (nil allowed). Raises if it's something else.
+Viewport *rgss_get_viewport(mrb_state *mrb, mrb_value v);
+
 // --- Misc ----------------------------------------------------------------
 
 // Pixel helpers for the R,G,B,A byte layout used by PlatTexture.
@@ -47,6 +81,22 @@ Bitmap *rgss_get_bitmap(mrb_state *mrb, mrb_value v, int allow_nil);
 #define PX_B(p) (((p) >> 16) & 0xFF)
 #define PX_A(p) ((p) >> 24)
 #define PX(r, g, b, a) ((uint32_t)(r) | ((uint32_t)(g) << 8) | ((uint32_t)(b) << 16) | ((uint32_t)(a) << 24))
+
+// Draws src over dst ("source over" compositing), with src alpha scaled by
+// opacity (0-255). Both colours are straight alpha.
+static inline uint32_t blend_over(uint32_t dst, uint32_t src, int opacity) {
+    int sa = PX_A(src) * opacity / 255;
+    if (sa == 0) return dst;
+    if (sa == 255) return src;
+    int da = PX_A(dst);
+    int oa = sa + da * (255 - sa) / 255;
+    if (oa == 0) return 0;
+    int dw = da * (255 - sa) / 255; // destination's remaining weight
+    return PX((PX_R(src) * sa + PX_R(dst) * dw) / oa,
+              (PX_G(src) * sa + PX_G(dst) * dw) / oa,
+              (PX_B(src) * sa + PX_B(dst) * dw) / oa,
+              oa);
+}
 
 static inline int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static inline double clamp_dbl(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -58,13 +108,13 @@ void rgss_raise_disposed(mrb_state *mrb, const char *what);
 // game scripts' `rescue => e` can't swallow it.
 extern struct RClass *rgss_quit_class;
 
-// Draws all visible sprites; called by Graphics.update.
-void rgss_sprites_render(mrb_state *mrb);
-
 // Per-module setup, called from rgss_init().
 void rgss_init_types(mrb_state *mrb);
 void rgss_init_bitmap(mrb_state *mrb);
 void rgss_init_sprite(mrb_state *mrb);
+void rgss_init_viewport(mrb_state *mrb);
+void rgss_init_window(mrb_state *mrb);
+void rgss_init_text(mrb_state *mrb);
 void rgss_init_graphics(mrb_state *mrb);
 void rgss_init_input(mrb_state *mrb);
 

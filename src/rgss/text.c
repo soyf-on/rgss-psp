@@ -1,0 +1,310 @@
+// Text drawing: Bitmap#draw_text, Bitmap#text_size and Font.exist?, using
+// FreeType. Fonts are the .ttf/.otf files in the game's Fonts/ folder; the
+// Font object's settings (name, size, bold, colours, ...) live in Ruby
+// (ruby/font.rb) and are read here when drawing.
+//
+// TODO: glyph cache (speed on PSP); check RGSS's exact size/baseline metrics.
+#include "rgss.h"
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_SYNTHESIS_H
+
+#include <mruby/array.h>
+#include <mruby/string.h>
+#include <mruby/variable.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define FONT_DIR "Fonts"
+#define MAX_FACES 16
+
+typedef struct {
+    FT_Face face;
+    int bold, italic; // the file's own style
+} FaceEntry;
+
+static FT_Library ft;
+static FaceEntry faces[MAX_FACES];
+static int face_count;
+
+static void load_fonts(void) {
+    if (FT_Init_FreeType(&ft) != 0) {
+        fprintf(stderr, "FreeType init failed\n");
+        return;
+    }
+    DIR *dir = opendir(FONT_DIR);
+    if (!dir) {
+        fprintf(stderr, "no %s folder: text won't be drawn\n", FONT_DIR);
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(dir)) && face_count < MAX_FACES) {
+        const char *ext = strrchr(e->d_name, '.');
+        if (!ext || (strcasecmp(ext, ".ttf") && strcasecmp(ext, ".otf") && strcasecmp(ext, ".ttc")))
+            continue;
+        char path[512];
+        snprintf(path, sizeof path, "%s/%s", FONT_DIR, e->d_name);
+        FT_Face f;
+        if (FT_New_Face(ft, path, 0, &f) != 0) {
+            fprintf(stderr, "can't load font %s\n", path);
+            continue;
+        }
+        faces[face_count++] = (FaceEntry){ f, (f->style_flags & FT_STYLE_FLAG_BOLD) != 0,
+                                           (f->style_flags & FT_STYLE_FLAG_ITALIC) != 0 };
+    }
+    closedir(dir);
+}
+
+// Best face for one family name: exact style first, then any style of that family.
+static FaceEntry *find_family(const char *name, int bold, int italic) {
+    FaceEntry *any = NULL;
+    for (int i = 0; i < face_count; i++) {
+        if (!faces[i].face->family_name || strcasecmp(faces[i].face->family_name, name) != 0) continue;
+        if (faces[i].bold == bold && faces[i].italic == italic) return &faces[i];
+        if (!any || (!faces[i].bold && !faces[i].italic)) any = &faces[i];
+    }
+    return any;
+}
+
+// Font#name may be a String or an Array of fallbacks. If none is installed,
+// use the first font found so text still shows.
+static FaceEntry *find_face(mrb_state *mrb, mrb_value name, int bold, int italic) {
+    if (mrb_array_p(name)) {
+        for (mrb_int i = 0; i < RARRAY_LEN(name); i++) {
+            mrb_value n = mrb_ary_ref(mrb, name, i);
+            if (!mrb_string_p(n)) continue;
+            FaceEntry *f = find_family(mrb_str_to_cstr(mrb, n), bold, italic);
+            if (f) return f;
+        }
+    } else if (mrb_string_p(name)) {
+        FaceEntry *f = find_family(mrb_str_to_cstr(mrb, name), bold, italic);
+        if (f) return f;
+    }
+    return face_count ? &faces[0] : NULL;
+}
+
+// --- Font settings ---------------------------------------------------------
+
+typedef struct {
+    FaceEntry *fe;
+    int size, bold, italic, outline, shadow;
+    RColor color, out_color;
+} FontSpec;
+
+static mrb_value ivar(mrb_state *mrb, mrb_value obj, const char *name) {
+    return mrb_iv_get(mrb, obj, mrb_intern_cstr(mrb, name));
+}
+
+static void read_font(mrb_state *mrb, mrb_value bitmap, FontSpec *fs) {
+    mrb_value font = mrb_funcall(mrb, bitmap, "font", 0);
+    fs->size = (int)mrb_as_int(mrb, ivar(mrb, font, "@size"));
+    if (fs->size < 1) fs->size = 1;
+    fs->bold = mrb_test(ivar(mrb, font, "@bold"));
+    fs->italic = mrb_test(ivar(mrb, font, "@italic"));
+    fs->outline = mrb_test(ivar(mrb, font, "@outline"));
+    fs->shadow = mrb_test(ivar(mrb, font, "@shadow"));
+    fs->color = *rgss_get_color(mrb, ivar(mrb, font, "@color"));
+    fs->out_color = *rgss_get_color(mrb, ivar(mrb, font, "@out_color"));
+    fs->fe = find_face(mrb, ivar(mrb, font, "@name"), fs->bold, fs->italic);
+    if (fs->fe) FT_Set_Pixel_Sizes(fs->fe->face, 0, (FT_UInt)fs->size);
+}
+
+// --- Layout ----------------------------------------------------------------
+
+// Decodes one UTF-8 character; invalid bytes come back as '?'.
+static unsigned utf8_next(const unsigned char **p, const unsigned char *end) {
+    const unsigned char *s = *p;
+    unsigned c = *s++;
+    int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    if (c >= 0x80 && extra == 0) { *p = s; return '?'; }
+    if (extra) c &= 0x3F >> extra;
+    while (extra-- > 0) {
+        if (s >= end || (*s & 0xC0) != 0x80) { *p = s; return '?'; }
+        c = (c << 6) | (*s++ & 0x3F);
+    }
+    *p = s;
+    return c;
+}
+
+// Loads and renders one glyph, applying synthetic bold/italic when the face
+// doesn't have that style itself.
+static FT_GlyphSlot render_glyph(const FontSpec *fs, unsigned ch) {
+    FT_Face f = fs->fe->face;
+    if (FT_Load_Char(f, ch, FT_LOAD_DEFAULT) != 0) return NULL;
+    if (fs->italic && !fs->fe->italic) FT_GlyphSlot_Oblique(f->glyph);
+    if (fs->bold && !fs->fe->bold) FT_GlyphSlot_Embolden(f->glyph);
+    if (FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL) != 0) return NULL;
+    return f->glyph;
+}
+
+static int line_height(const FontSpec *fs) {
+    FT_Size_Metrics *m = &fs->fe->face->size->metrics;
+    return (int)((m->ascender - m->descender) >> 6);
+}
+
+static int text_width(const FontSpec *fs, const char *s, size_t len) {
+    const unsigned char *p = (const unsigned char *)s, *end = p + len;
+    int w = 0;
+    while (p < end) {
+        FT_GlyphSlot g = render_glyph(fs, utf8_next(&p, end));
+        if (g) w += (int)(g->advance.x >> 6);
+    }
+    return w;
+}
+
+// Renders the string's coverage (0-255 per pixel) into a w x h buffer,
+// starting at (pen_x, baseline).
+static void render_mask(const FontSpec *fs, const char *s, size_t len,
+                        unsigned char *mask, int w, int h, int pen_x, int baseline) {
+    const unsigned char *p = (const unsigned char *)s, *end = p + len;
+    while (p < end) {
+        FT_GlyphSlot g = render_glyph(fs, utf8_next(&p, end));
+        if (!g) continue;
+        FT_Bitmap *bm = &g->bitmap;
+        int gx = pen_x + g->bitmap_left, gy = baseline - g->bitmap_top;
+        for (unsigned row = 0; row < bm->rows; row++) {
+            int y = gy + (int)row;
+            if (y < 0 || y >= h) continue;
+            for (unsigned col = 0; col < bm->width; col++) {
+                int x = gx + (int)col;
+                if (x < 0 || x >= w) continue;
+                unsigned char v = bm->buffer[row * bm->pitch + col];
+                unsigned char *m = &mask[y * w + x];
+                if (v > *m) *m = v;
+            }
+        }
+        pen_x += (int)(g->advance.x >> 6);
+    }
+}
+
+// Blends a coverage mask onto the bitmap in one colour. The mask is mw wide
+// and gets squeezed horizontally into dw pixels (RGSS shrinks text that's
+// too wide instead of cutting it off).
+static void blend_mask(Bitmap *b, const unsigned char *mask, int mw, int mh,
+                       int dx, int dy, int dw, const RColor *c) {
+    int stride;
+    uint32_t *px = plat_tex_pixels(b->tex, &stride);
+    uint32_t col = PX((int)c->red, (int)c->green, (int)c->blue, 0);
+    for (int y = 0; y < mh; y++) {
+        int ty = dy + y;
+        if (ty < 0 || ty >= b->height) continue;
+        for (int x = 0; x < dw; x++) {
+            int tx = dx + x;
+            if (tx < 0 || tx >= b->width) continue;
+            int m = mask[y * mw + (dw == mw ? x : (int)((long)x * mw / dw))];
+            if (!m) continue;
+            uint32_t src = col | ((uint32_t)(m * (int)c->alpha / 255) << 24);
+            px[ty * stride + tx] = blend_over(px[ty * stride + tx], src, 255);
+        }
+    }
+}
+
+// --- Ruby methods ------------------------------------------------------------
+
+// draw_text(x, y, w, h, text[, align]) / draw_text(rect, text[, align])
+// align: 0 left, 1 center, 2 right. Text is vertically centred in the box.
+static mrb_value bitmap_draw_text(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = rgss_get_bitmap(mrb, self, 0);
+    mrb_value *argv;
+    mrb_int argc;
+    mrb_get_args(mrb, "*", &argv, &argc);
+
+    RRect r;
+    int n;
+    if (argc >= 2 && mrb_data_check_get_ptr(mrb, argv[0], &rgss_rect_type)) {
+        r = *(RRect *)DATA_PTR(argv[0]);
+        n = 1;
+    } else if (argc >= 5) {
+        r = (RRect){ (int)mrb_as_int(mrb, argv[0]), (int)mrb_as_int(mrb, argv[1]),
+                     (int)mrb_as_int(mrb, argv[2]), (int)mrb_as_int(mrb, argv[3]) };
+        n = 4;
+    } else {
+        mrb_raise(mrb, E_ARGUMENT_ERROR, "wrong number of arguments");
+    }
+    mrb_value str = mrb_obj_as_string(mrb, argv[n]);
+    int align = argc > n + 1 ? (int)mrb_as_int(mrb, argv[n + 1]) : 0;
+
+    FontSpec fs;
+    read_font(mrb, self, &fs);
+    if (!fs.fe || RSTRING_LEN(str) == 0 || r.width <= 0 || r.height <= 0) return self;
+    const char *s = RSTRING_PTR(str);
+    size_t len = (size_t)RSTRING_LEN(str);
+
+    int tw = text_width(&fs, s, len);
+    if (tw <= 0) return self;
+    int lh = line_height(&fs);
+    int ascent = (int)(fs.fe->face->size->metrics.ascender >> 6);
+
+    // Mask with a 1 px border so the outline fits around the glyphs.
+    int mw = tw + 2, mh = lh + 2;
+    unsigned char *mask = calloc((size_t)mw * mh, 1);
+    if (!mask) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory drawing text");
+    render_mask(&fs, s, len, mask, mw, mh, 1, 1 + ascent);
+
+    int dw = mw <= r.width + 2 ? mw : r.width + 2; // squeeze if too wide
+    int dx = r.x - 1;
+    if (dw == mw) {
+        if (align == 1) dx += (r.width - tw) / 2;
+        else if (align == 2) dx += r.width - tw;
+    }
+    int dy = r.y - 1 + (r.height - lh) / 2;
+
+    if (fs.shadow) {
+        RColor sh = { 0, 0, 0, fs.color.alpha };
+        blend_mask(b, mask, mw, mh, dx + 1, dy + 1, dw, &sh);
+    }
+    if (fs.outline) {
+        // Outline = the glyph mask grown by 1 px in every direction.
+        unsigned char *grown = calloc((size_t)mw * mh, 1);
+        if (grown) {
+            for (int y = 0; y < mh; y++)
+                for (int x = 0; x < mw; x++) {
+                    int m = 0;
+                    for (int j = y - 1; j <= y + 1; j++)
+                        for (int i = x - 1; i <= x + 1; i++)
+                            if (i >= 0 && j >= 0 && i < mw && j < mh && mask[j * mw + i] > m)
+                                m = mask[j * mw + i];
+                    grown[y * mw + x] = (unsigned char)m;
+                }
+            blend_mask(b, grown, mw, mh, dx, dy, dw, &fs.out_color);
+            free(grown);
+        }
+    }
+    blend_mask(b, mask, mw, mh, dx, dy, dw, &fs.color);
+    free(mask);
+    plat_tex_dirty(b->tex);
+    return self;
+}
+
+// text_size(str) -> Rect(0, 0, width, height)
+static mrb_value bitmap_text_size(mrb_state *mrb, mrb_value self) {
+    rgss_get_bitmap(mrb, self, 0);
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    mrb_value str = mrb_obj_as_string(mrb, v);
+    FontSpec fs;
+    read_font(mrb, self, &fs);
+    if (!fs.fe) return rgss_rect_new(mrb, 0, 0, 0, 0);
+    return rgss_rect_new(mrb, 0, 0, text_width(&fs, RSTRING_PTR(str), (size_t)RSTRING_LEN(str)),
+                         line_height(&fs));
+}
+
+// Font.exist?(name)
+static mrb_value font_exist(mrb_state *mrb, mrb_value self) {
+    char *name;
+    mrb_get_args(mrb, "z", &name);
+    return mrb_bool_value(find_family(name, 0, 0) != NULL);
+}
+
+void rgss_init_text(mrb_state *mrb) {
+    load_fonts();
+    struct RClass *bitmap = mrb_class_get(mrb, "Bitmap");
+    mrb_define_method(mrb, bitmap, "draw_text", bitmap_draw_text, MRB_ARGS_ANY());
+    mrb_define_method(mrb, bitmap, "text_size", bitmap_text_size, MRB_ARGS_REQ(1));
+    struct RClass *font = mrb_define_class(mrb, "Font", mrb->object_class);
+    mrb_define_class_method(mrb, font, "exist?", font_exist, MRB_ARGS_REQ(1));
+}

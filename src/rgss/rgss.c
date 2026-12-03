@@ -20,7 +20,10 @@ void rgss_init(mrb_state *mrb) {
 
     rgss_init_types(mrb);
     rgss_init_bitmap(mrb);
+    rgss_init_text(mrb);
     rgss_init_sprite(mrb);
+    rgss_init_viewport(mrb);
+    rgss_init_window(mrb);
     rgss_init_graphics(mrb);
     rgss_init_input(mrb);
 }

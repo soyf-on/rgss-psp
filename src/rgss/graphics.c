@@ -12,7 +12,7 @@ static int brightness = 255;
 static void render_frame(mrb_state *mrb) {
     plat_poll();
     plat_begin_frame(0xFF000000);
-    rgss_sprites_render(mrb);
+    rgss_render_all(mrb);
     if (brightness < 255)
         plat_fill_rect(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, (unsigned)(255 - brightness) << 24);
     plat_end_frame();
