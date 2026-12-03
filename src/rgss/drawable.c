@@ -20,6 +20,11 @@ void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int))
     all = d;
 }
 
+void rgss_drawables_mark(mrb_state *mrb) {
+    for (Drawable *d = all; d; d = d->next)
+        if (d->mark) d->mark(mrb, d);
+}
+
 void drawable_unlink(Drawable *d) {
     if (d->prev) d->prev->next = d->next;
     else if (all == d) all = d->next;

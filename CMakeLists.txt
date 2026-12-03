@@ -18,6 +18,7 @@ set(RUBY_SETUP
   ${CMAKE_SOURCE_DIR}/ruby/file.rb
   ${CMAKE_SOURCE_DIR}/ruby/rpg.rb
   ${CMAKE_SOURCE_DIR}/ruby/audio.rb
+  ${CMAKE_SOURCE_DIR}/ruby/memory.rb
   ${CMAKE_SOURCE_DIR}/ruby/psp_layout.rb
   ${CMAKE_SOURCE_DIR}/ruby/boot.rb
 )
@@ -34,12 +35,14 @@ add_custom_command(
 
 set(CORE_SOURCES
   src/main.c
+  src/profiler.c
   src/rgss/rgss.c
   src/rgss/types.c
   src/rgss/table.c
   src/rgss/marshal.c
   src/rgss/fs.c
   src/rgss/script.c
+  src/rgss/memory.c
   src/rgss/bitmap.c
   src/rgss/text.c
   src/rgss/drawable.c
@@ -74,8 +77,9 @@ else()
   find_package(SDL2 REQUIRED)
   find_package(Freetype REQUIRED)
   find_package(ZLIB REQUIRED)
-  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c src/profiler.c)
-  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB)
+  find_package(PNG REQUIRED)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
+  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB PNG::PNG)
 endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)

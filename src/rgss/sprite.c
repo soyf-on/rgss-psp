@@ -28,6 +28,11 @@ typedef struct Sprite {
 
 static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static void mark_sprite(mrb_state *mrb, Drawable *d) {
+    Sprite *s = (Sprite *)d;
+    if (s->bitmap) rgss_mark_bitmap(s->bitmap);
+}
+
 static void sprite_free(mrb_state *mrb, void *p) {
     Sprite *s = p;
     if (!s->disposed) drawable_unlink(&s->base);
@@ -75,6 +80,7 @@ static mrb_value sprite_init(mrb_state *mrb, mrb_value self) {
     s->tone = DATA_PTR(t);
 
     drawable_link(&s->base, draw_sprite);
+    s->base.mark = mark_sprite;
     return self;
 }
 

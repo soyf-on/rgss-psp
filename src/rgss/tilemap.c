@@ -195,6 +195,14 @@ static void draw_lower(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     draw_pass(mrb, (Tilemap *)((char *)d - offsetof(Tilemap, lower)), off_x, off_y, 0);
 }
 
+static void mark_tilemap(mrb_state *mrb, Drawable *d) {
+    Tilemap *t = (Tilemap *)((char *)d - offsetof(Tilemap, lower));
+    for (int i = 0; i < 9; i++) {
+        Bitmap *b = sheet_bitmap(mrb, t, i);
+        if (b) rgss_mark_bitmap(b);
+    }
+}
+
 static void draw_upper(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     draw_pass(mrb, (Tilemap *)((char *)d - offsetof(Tilemap, upper)), off_x, off_y, 1);
 }
@@ -235,6 +243,7 @@ static mrb_value tilemap_init(mrb_state *mrb, mrb_value self) {
     mrb_iv_set(mrb, self, IV("@bitmaps"), t->bitmaps);
     mrb_iv_set(mrb, self, IV("@viewport"), viewport);
     drawable_link(&t->lower, draw_lower);
+    t->lower.mark = mark_tilemap;
     drawable_link(&t->upper, draw_upper);
     return self;
 }

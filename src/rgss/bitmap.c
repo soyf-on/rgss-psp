@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <png.h>
+#include <setjmp.h>
+
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
@@ -69,52 +72,144 @@ static unsigned char *read_file(const char *path, size_t *len) {
     return buf;
 }
 
-// RGSS lets scripts omit the extension ("Graphics/System/Window").
-static unsigned char *read_image_file(const char *path, size_t *len) {
-    static const char *exts[] = { "", ".png", ".jpg", ".bmp" };
-    char buf[512];
-    for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++) {
-        snprintf(buf, sizeof buf, "%s%s", path, exts[i]);
-        char real[512];
-        const char *found = rgss_find_path(buf, real, sizeof real); // ignores case, like Windows
-        unsigned char *data = found ? read_file(found, len) : NULL;
-        if (data) return data;
+// PNG decoding with libpng, row by row straight into the bitmap's pixels: no
+// temporary full-size copies (a 960x1152 animation sheet would otherwise need
+// ~14 MB at once, too much for the PSP). Returns 0 ok, 1 not a PNG/broken,
+// 2 out of memory.
+static int load_png(const char *path, Bitmap *b) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    unsigned char sig[8];
+    if (fread(sig, 1, 8, f) != 8 || png_sig_cmp(sig, 0, 8)) {
+        fclose(f);
+        return 1;
     }
-    return NULL;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    if (!info) {
+        if (png) png_destroy_read_struct(&png, NULL, NULL);
+        fclose(f);
+        return 2;
+    }
+    PlatTexture *volatile tex = NULL;
+    png_bytep *volatile rows = NULL;
+    volatile int result = 1;
+    if (setjmp(png_jmpbuf(png))) { // libpng reports errors by jumping here
+        if (tex && result != 0) plat_tex_destroy(tex);
+        free(rows);
+        png_destroy_read_struct(&png, &info, NULL);
+        fclose(f);
+        return result == 0 ? 1 : result;
+    }
+    png_init_io(png, f);
+    png_set_sig_bytes(png, 8);
+    png_read_info(png, info);
+    png_uint_32 w = png_get_image_width(png, info), h = png_get_image_height(png, info);
+    int type = png_get_color_type(png, info), depth = png_get_bit_depth(png, info);
+    // Everything becomes 8-bit RGBA, our pixel format.
+    if (type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (type == PNG_COLOR_TYPE_GRAY && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (depth == 16) png_set_strip_16(png);
+    if (type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
+    if (!(type & PNG_COLOR_MASK_ALPHA) && !png_get_valid(png, info, PNG_INFO_tRNS))
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+
+    tex = plat_tex_create((int)w, (int)h);
+    rows = malloc(sizeof(png_bytep) * h);
+    if (!tex || !rows) {
+        result = 2;
+        png_error(png, "out of memory");
+    }
+    int stride;
+    uint32_t *px = plat_tex_pixels(tex, &stride);
+    for (png_uint_32 y = 0; y < h; y++) rows[y] = (png_bytep)(px + y * stride);
+    png_read_image(png, rows);
+    png_read_end(png, NULL);
+    free(rows);
+    png_destroy_read_struct(&png, &info, NULL);
+    fclose(f);
+    b->tex = tex;
+    b->width = (int)w;
+    b->height = (int)h;
+    plat_tex_dirty(tex);
+    return 0;
 }
 
-static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
+// Other formats (JPEG, BMP: rare in RPG Maker games) via stb_image.
+static int load_other(const char *path, Bitmap *b) {
     size_t len;
-    unsigned char *file = read_image_file(path, &len);
-    if (!file) {
-        struct RClass *enoent = mrb_class_get_under(mrb, mrb_module_get(mrb, "Errno"), "ENOENT");
-        mrb_raisef(mrb, enoent, "No such file or directory - %s", path);
-    }
-
+    unsigned char *file = read_file(path, &len);
+    if (!file) return 1;
     int w, h, comp;
     unsigned char *img = stbi_load_from_memory(file, (int)len, &w, &h, &comp, 4);
     free(file);
-    if (!img) mrb_raisef(mrb, E_RUNTIME_ERROR, "failed to load image %s: %s", path, stbi_failure_reason());
-
+    if (!img) return 1;
     b->tex = plat_tex_create(w, h);
     if (!b->tex) {
         stbi_image_free(img);
-        mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory loading %s (%dx%d)", path, w, h);
+        return 2;
     }
     b->width = w;
     b->height = h;
     int stride;
     uint32_t *px = pixels(b, &stride);
-    for (int y = 0; y < h; y++)
-        memcpy(px + y * stride, img + (size_t)y * w * 4, (size_t)w * 4);
+    for (int y = 0; y < h; y++) memcpy(px + y * stride, img + (size_t)y * w * 4, (size_t)w * 4);
     stbi_image_free(img);
+    plat_tex_dirty(b->tex);
+    return 0;
+}
+
+// Finds the file (RGSS lets scripts omit the extension and ignores case).
+static const char *find_image(const char *path, char *buf, size_t n) {
+    static const char *exts[] = { "", ".png", ".jpg", ".bmp" };
+    char tmp[512];
+    for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++) {
+        snprintf(tmp, sizeof tmp, "%s%s", path, exts[i]);
+        const char *found = rgss_find_path(tmp, buf, n);
+        if (found) {
+            if (found != buf) snprintf(buf, n, "%s", found);
+            return buf;
+        }
+    }
+    return NULL;
+}
+
+static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
+    char real[512];
+    if (!find_image(path, real, sizeof real)) {
+        printf("[file] image not found: %s\n", path);
+        plat_log_commit();
+        struct RClass *enoent = mrb_class_get_under(mrb, mrb_module_get(mrb, "Errno"), "ENOENT");
+        mrb_raisef(mrb, enoent, "No such file or directory - %s", path);
+    }
+    int r = load_png(real, b);
+    if (r == 1) r = load_other(real, b);
+    if (r == 2) { // out of memory: free unused cached images and try once more
+        printf("[memory] out of memory loading %s, freeing cache\n", path);
+        rgss_free_memory(mrb, 1);
+        r = load_png(real, b);
+        if (r == 1) r = load_other(real, b);
+    }
+    if (r == 2) {
+        printf("[file] out of memory for %s\n", path);
+        plat_report_memory();
+        plat_log_commit();
+        mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory loading %s", path);
+    }
+    if (r != 0) {
+        printf("[file] can't decode %s\n", path);
+        plat_log_commit();
+        mrb_raisef(mrb, E_RUNTIME_ERROR, "failed to load image %s", path);
+    }
 }
 
 // Bitmap.new(filename) / Bitmap.new(width, height)
 static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
-    Bitmap *b = mrb_malloc(mrb, sizeof *b);
-    b->tex = NULL;
-    b->width = b->height = 0;
+    Bitmap *b = mrb_calloc(mrb, 1, sizeof *b);
+    b->loaded_frame = rgss_frame_count();
     mrb_data_init(self, b, &rgss_bitmap_type);
 
     if (mrb_get_argc(mrb) == 1) {
@@ -126,6 +221,10 @@ static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
         mrb_get_args(mrb, "ii", &w, &h);
         if (w <= 0 || h <= 0) mrb_raisef(mrb, E_ARGUMENT_ERROR, "invalid bitmap size %dx%d", (int)w, (int)h);
         b->tex = plat_tex_create((int)w, (int)h);
+        if (!b->tex) { // free unused cached images and try once more
+            rgss_free_memory(mrb, 1);
+            b->tex = plat_tex_create((int)w, (int)h);
+        }
         if (!b->tex) mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory creating %dx%d bitmap", (int)w, (int)h);
         b->width = (int)w;
         b->height = (int)h;
@@ -440,7 +539,8 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
     mrb_value orig;
     mrb_get_args(mrb, "o", &orig);
     Bitmap *src = rgss_get_bitmap(mrb, orig, 0);
-    Bitmap *b = mrb_malloc(mrb, sizeof *b);
+    Bitmap *b = mrb_calloc(mrb, 1, sizeof *b);
+    b->loaded_frame = rgss_frame_count();
     b->tex = plat_tex_create(src->width, src->height);
     b->width = src->width;
     b->height = src->height;

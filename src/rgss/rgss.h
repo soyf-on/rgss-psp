@@ -47,6 +47,8 @@ static inline int rtable_get(const RTable *t, int x, int y, int z) {
 typedef struct {
     PlatTexture *tex; // NULL once disposed
     int width, height;
+    unsigned use_mark;    // == the current mark: shown by something (memory.c)
+    int loaded_frame;     // Graphics.frame_count when created
 } Bitmap;
 
 extern const struct mrb_data_type rgss_bitmap_type;
@@ -74,6 +76,8 @@ struct Drawable {
     unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
+    // Calls rgss_mark_bitmap for every bitmap it shows (memory.c); optional.
+    void (*mark)(mrb_state *mrb, Drawable *self);
 };
 
 // Call once when the object is created / disposed (or freed).
@@ -91,6 +95,19 @@ void rgss_device_transform(void);
 // The part of the game screen that's on the device screen under the current
 // transform (game coordinates; may extend past the game screen's edges).
 void rgss_visible_area(RRect *out);
+
+// --- Memory (memory.c) -----------------------------------------------------
+// Cached images that nothing is showing can be freed when memory is tight.
+
+void rgss_mark_bitmap(Bitmap *b);
+// Marks every bitmap shown by a live drawable.
+void rgss_mark_all(mrb_state *mrb);
+// Calls each drawable's mark function (drawable.c).
+void rgss_drawables_mark(mrb_state *mrb);
+// Frees unused cached images if memory use is over budget (or `force`).
+// Returns how many were freed.
+int rgss_free_memory(mrb_state *mrb, int force);
+int rgss_frame_count(void);
 
 // Draws everything; called by Graphics.update.
 void rgss_render_all(mrb_state *mrb);
@@ -161,6 +178,7 @@ void rgss_init_table(mrb_state *mrb);
 void rgss_init_marshal(mrb_state *mrb);
 void rgss_init_fs(mrb_state *mrb);
 void rgss_init_script(mrb_state *mrb);
+void rgss_init_memory(mrb_state *mrb);
 void rgss_init_bitmap(mrb_state *mrb);
 void rgss_init_sprite(mrb_state *mrb);
 void rgss_init_viewport(mrb_state *mrb);

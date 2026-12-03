@@ -99,11 +99,18 @@ int main(int argc, char **argv) {
     }
     if (dev) fclose(dev);
     if (mrb->exc && !mrb_obj_is_kind_of(mrb, mrb_obj_value(mrb->exc), rgss_quit_class)) {
+        // Class name first (no allocation, works even when out of memory),
+        // then the full message and backtrace.
+        printf("[error] %s\n", mrb_obj_classname(mrb, mrb_obj_value(mrb->exc)));
+        plat_report_memory();
+        fflush(stdout);
+        plat_log_commit();
         mrb_print_error(mrb);
+        plat_log_commit();
         if (!run) show_error_screen(); // dev scripts just exit
     }
 
-    profiler_report(mrb);
+    profiler_report(mrb, 0);
     mrb_close(mrb);
     plat_shutdown();
     return 0;

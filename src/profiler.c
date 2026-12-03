@@ -1,20 +1,26 @@
-// Desktop-only sampling profiler for the Ruby side (RGSS_PROFILE=1).
+// Sampling profiler for the Ruby side. Desktop: RGSS_PROFILE=1 (report at
+// exit). PSP: a file rgss_profile.txt in the game folder (report in the log
+// every 1200 frames).
 // 1000 times a second (CPU time) a signal handler records which method is
 // running and which ones are on the call stack; at exit the hottest are
 // printed, named by script file and method ("Game_Character#update_move", or
 // "[C]#draw_text" for engine functions). Time inside Graphics.update (frame
 // drawing) is left out: this measures the game's script time.
-#ifndef PSP
 #include "profiler.h"
+#include "platform.h"
 
 #include <mruby.h>
 #include <mruby/debug.h>
 #include <mruby/proc.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef PSP
+#include <pspkernel.h>
+#else
+#include <signal.h>
 #include <sys/time.h>
+#endif
 
 #define SLOTS 16384
 #define C_FUNC_MARKER ((const struct RProc *)1)
@@ -34,12 +40,12 @@ static Entry *slot(const struct RProc *proc, mrb_sym mid) {
     return NULL;
 }
 
-static void on_sample(int sig) {
-    (void)sig;
+static void take_sample(void) {
     mrb_state *mrb = prof_mrb;
     if (!mrb || !mrb->c || !mrb->c->ci) return;
     mrb_callinfo *ci = mrb->c->ci, *base = mrb->c->cibase;
     // Frame drawing (Graphics.update, a C function) isn't script time: skip.
+    if (plat_waiting) { frame_samples++; return; } // waiting for GPU/vsync
     // (C methods often have no proc in their frame in mruby 4.)
     if ((!ci->proc || MRB_PROC_CFUNC_P(ci->proc)) && (ci->mid == sym_update || ci->mid == sym_boot_update)) {
         frame_samples++;
@@ -61,15 +67,44 @@ static void on_sample(int sig) {
     }
 }
 
+#ifdef PSP
+// A higher-priority thread wakes every ~1 ms and samples the main thread.
+static int sampler_thread(SceSize args, void *argp) {
+    for (;;) {
+        sceKernelDelayThread(1000);
+        if (prof_mrb) take_sample();
+    }
+    return 0;
+}
+#else
+static void on_sample(int sig) {
+    (void)sig;
+    take_sample();
+}
+#endif
+
 void profiler_start(mrb_state *mrb) {
+#ifdef PSP
+    FILE *f = fopen("rgss_profile.txt", "r");
+    if (!f) return;
+    fclose(f);
+#else
     if (!getenv("RGSS_PROFILE")) return;
-    prof_mrb = mrb;
+#endif
     sym_update = mrb_intern_lit(mrb, "update");
     sym_boot_update = mrb_intern_lit(mrb, "__psp_boot_update");
+    prof_mrb = mrb;
+#ifdef PSP
+    int th = sceKernelCreateThread("profiler", sampler_thread, 0x10, 0x1000, 0, 0);
+    if (th >= 0) sceKernelStartThread(th, 0, 0);
+#else
     signal(SIGPROF, on_sample);
     struct itimerval t = { { 0, 1000 }, { 0, 1000 } };
     setitimer(ITIMER_PROF, &t, NULL);
+#endif
 }
+
+int profiler_active(void) { return prof_mrb != NULL; }
 
 static int by_self(const void *a, const void *b) { return (int)((const Entry *)b)->self - (int)((const Entry *)a)->self; }
 static int by_total(const void *a, const void *b) { return (int)((const Entry *)b)->total - (int)((const Entry *)a)->total; }
@@ -84,11 +119,18 @@ static void name_of(mrb_state *mrb, const Entry *e, char *buf, size_t n) {
     snprintf(buf, n, "%s#%s", file, e->mid ? mrb_sym_name(mrb, e->mid) : "(block)");
 }
 
-void profiler_report(mrb_state *mrb) {
+// Prints the hottest methods; `reset` clears the counts afterwards (PSP's
+// periodic reports), otherwise sampling stops (desktop, at exit).
+void profiler_report(mrb_state *mrb, int reset) {
     if (!prof_mrb) return;
-    struct itimerval off = { { 0, 0 }, { 0, 0 } };
-    setitimer(ITIMER_PROF, &off, NULL);
-    prof_mrb = NULL;
+#ifndef PSP
+    if (!reset) {
+        struct itimerval off = { { 0, 0 }, { 0, 0 } };
+        setitimer(ITIMER_PROF, &off, NULL);
+    }
+#endif
+    mrb_state *saved = prof_mrb;
+    prof_mrb = NULL; // pause sampling while reading the table
     static Entry copy[SLOTS];
     int n = 0;
     for (int i = 0; i < SLOTS; i++) if (table[i].proc) copy[n++] = table[i];
@@ -107,5 +149,10 @@ void profiler_report(mrb_state *mrb) {
         name_of(mrb, &copy[i], name, sizeof name);
         printf("  %5.1f%%  %s\n", 100.0 * copy[i].total / samples, name);
     }
+    fflush(stdout);
+    if (reset) {
+        memset(table, 0, sizeof table);
+        samples = native_samples = frame_samples = 0;
+        prof_mrb = saved;
+    }
 }
-#endif

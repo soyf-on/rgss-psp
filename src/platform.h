@@ -45,6 +45,14 @@ unsigned long plat_time_us(void);
 // (for performance stats; the caller resets them).
 extern unsigned plat_draw_count;
 extern unsigned long plat_wait_us;
+// Nonzero while the main thread is blocked waiting for the GPU/display.
+extern volatile int plat_waiting;
+
+// Prints memory use to the log (for crash reports).
+void plat_report_memory(void);
+// Makes sure everything logged so far is really saved (on the PSP a file's
+// size is only updated on close, so an unclosed log loses its end).
+void plat_log_commit(void);
 
 // Returns 0 on success.
 int plat_init(void);

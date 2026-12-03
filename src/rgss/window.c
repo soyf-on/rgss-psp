@@ -41,6 +41,12 @@ typedef struct {
 
 static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static void mark_window(mrb_state *mrb, Drawable *d) {
+    Window *w = (Window *)d;
+    if (w->skin) rgss_mark_bitmap(w->skin);
+    if (w->contents) rgss_mark_bitmap(w->contents);
+}
+
 static void free_caches(Window *w) {
     if (w->bg_cache) plat_tex_destroy(w->bg_cache);
     if (w->cur_cache) plat_tex_destroy(w->cur_cache);
@@ -99,6 +105,7 @@ static mrb_value window_init(mrb_state *mrb, mrb_value self) {
     w->tone = DATA_PTR(tone);
 
     drawable_link(&w->base, draw_window);
+    w->base.mark = mark_window;
     return self;
 }
 

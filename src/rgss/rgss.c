@@ -32,4 +32,5 @@ void rgss_init(mrb_state *mrb) {
     rgss_init_tilemap(mrb);
     rgss_init_graphics(mrb);
     rgss_init_input(mrb);
+    rgss_init_memory(mrb); // needs Bitmap
 }

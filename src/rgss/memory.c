@@ -1,0 +1,79 @@
+// Keeping memory bounded. RPG Maker's Cache module keeps every image it ever
+// loaded; on the PSP (~38 MB of heap) that runs out. VX Ace's Cache reloads
+// an image whose Bitmap was disposed, so when memory use is over budget we
+// dispose cached images that nothing is showing (no sprite, window, plane or
+// tilemap uses them) and weren't just loaded (a script may be about to use
+// them). ruby/memory.rb walks the cache; this file decides when and marks
+// what's in use.
+#include "rgss.h"
+
+#include <mruby/class.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifdef PSP
+#include <malloc.h>
+#else
+#include <malloc.h>
+#endif
+
+static unsigned cur_mark = 1;
+
+// Keep images loaded within this many frames (2 s): a script may have just
+// loaded one and be about to assign it.
+#define RECENT_FRAMES 120
+
+// Memory use (bytes) above which unused cached images get freed. PSP: the
+// heap is ~38 MB; leave room for decoding a big image. Desktop: no limit
+// unless RGSS_MEM_BUDGET_KB is set (for testing eviction).
+static long budget(void) {
+#ifdef PSP
+    return 24L * 1024 * 1024;
+#else
+    static long b = -1;
+    if (b < 0) b = getenv("RGSS_MEM_BUDGET_KB") ? atol(getenv("RGSS_MEM_BUDGET_KB")) * 1024 : 0;
+    return b;
+#endif
+}
+
+static long memory_used(void) {
+#ifdef PSP
+    return mallinfo().uordblks;
+#else
+    return (long)mallinfo2().uordblks;
+#endif
+}
+
+void rgss_mark_bitmap(Bitmap *b) { b->use_mark = cur_mark; }
+
+void rgss_mark_all(mrb_state *mrb) {
+    cur_mark++;
+    rgss_drawables_mark(mrb);
+}
+
+int rgss_free_memory(mrb_state *mrb, int force) {
+    long b = budget();
+    if (!force && (b == 0 || memory_used() < b)) return 0;
+    long before = memory_used();
+    rgss_mark_all(mrb);
+    mrb_value n = mrb_funcall(mrb, mrb_top_self(mrb), "__rgss_free_cache", 0);
+    if (mrb->exc) { // never let a cleanup problem crash the game
+        mrb->exc = NULL;
+        return 0;
+    }
+    int freed = mrb_integer_p(n) ? (int)mrb_integer(n) : 0;
+    if (freed)
+        printf("[memory] freed %d cached images: %ld KB -> %ld KB\n", freed, before / 1024, memory_used() / 1024);
+    return freed;
+}
+
+// Bitmap#__in_use?: shown by something at the last marking, or just loaded.
+static mrb_value bitmap_in_use(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = mrb_data_check_get_ptr(mrb, self, &rgss_bitmap_type);
+    if (!b || !b->tex) return mrb_false_value();
+    return mrb_bool_value(b->use_mark == cur_mark || rgss_frame_count() - b->loaded_frame < RECENT_FRAMES);
+}
+
+void rgss_init_memory(mrb_state *mrb) {
+    mrb_define_method(mrb, mrb_class_get(mrb, "Bitmap"), "__in_use?", bitmap_in_use, MRB_ARGS_NONE());
+}

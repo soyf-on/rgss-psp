@@ -4,6 +4,7 @@
 //
 // Not implemented yet: transitions with a mask image (they crossfade instead).
 #include "rgss.h"
+#include "../profiler.h"
 
 #include <mruby/class.h>
 #include <stdio.h>
@@ -35,12 +36,23 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
                sum_script / 300 / 1000.0, sum_draw / 300 / 1000.0, sum_end / 300 / 1000.0,
                max_total / 1000.0, stat_slow, plat_draw_count / 300,
                rgss_perf.glyph_renders / 300, rgss_perf.glyph_hits / 300, rgss_perf.window_rebuilds / 300);
-        fflush(stdout);
+        plat_report_memory();
+        plat_log_commit();
         sum_script = sum_draw = sum_end = max_total = 0;
         stat_frames = stat_slow = 0;
         plat_draw_count = 0;
         rgss_perf = (RgssPerf){ 0 };
     }
+}
+
+// PSP profiling: hottest methods every 1200 frames.
+static void maybe_profile_report(mrb_state *mrb) {
+#ifdef PSP
+    static int n;
+    if (profiler_active() && ++n % 1200 == 0) profiler_report(mrb, 1);
+#else
+    (void)mrb;
+#endif
 }
 static int frame_rate = 60;
 static int brightness = 255;
@@ -76,11 +88,17 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     unsigned long t_drawn = plat_time_us();
     plat_end_frame();
     perf_frame(t_start, t_drawn, plat_time_us());
+    maybe_profile_report(mrb);
     frame_count++;
     if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
 }
 
-static void render_frame(mrb_state *mrb) { render_frame_with(mrb, 0); }
+static void render_frame(mrb_state *mrb) {
+    render_frame_with(mrb, 0);
+    if (frame_count % 60 == 0) rgss_free_memory(mrb, 0); // once a second: stay under budget
+}
+
+int rgss_frame_count(void) { return frame_count; }
 
 static mrb_value gfx_update(mrb_state *mrb, mrb_value self) {
     render_frame(mrb);

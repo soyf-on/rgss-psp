@@ -36,6 +36,7 @@ static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_BYTES / 4];
 static int gpu_pending;
 static unsigned long last_swap_us;
 unsigned long plat_wait_us; // time spent waiting for the GPU / display (stats)
+volatile int plat_waiting;
 
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
 
@@ -95,6 +96,19 @@ static unsigned argb_to_abgr(unsigned c) {
 
 unsigned long plat_time_us(void) { return sceKernelGetSystemTimeLow(); }
 
+void plat_log_commit(void) {
+    fflush(stdout);
+    freopen("rgss_log.txt", "a", stdout); // close (commits the size) + reopen
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    stderr = stdout;
+}
+
+void plat_report_memory(void) {
+    struct mallinfo mi = mallinfo();
+    printf("[memory] heap used %d KB, free in heap %d KB, kernel max free block %d KB\n",
+           mi.uordblks / 1024, mi.fordblks / 1024, (int)(sceKernelMaxFreeMemSize() / 1024));
+}
+
 int plat_init(void) {
     // Log file next to the EBOOT; stderr shares the same stream (opening the
     // file twice made the two overwrite each other), flushed line by line so
@@ -139,6 +153,8 @@ int plat_init(void) {
 }
 
 void plat_shutdown(void) {
+    fflush(stdout);
+    fclose(stdout);
     exited = 1;
     sceGuSync(0, 0);
     sceGuTerm();
@@ -172,6 +188,7 @@ static void save_shot(void);
 static void finish_previous(void) {
     if (!gpu_pending) return;
     unsigned long t0 = plat_time_us();
+    plat_waiting = 1;
     sceGuSync(0, 0);
     for (int i = 0; i < nshots; i++)
         if (shot_frames[i] == frame_no) save_shot();
@@ -182,6 +199,7 @@ static void finish_previous(void) {
     draw_buf = sceGuSwapBuffers();
     last_swap_us = plat_time_us();
     plat_wait_us += last_swap_us - t0;
+    plat_waiting = 0;
     gpu_pending = 0;
 }
 

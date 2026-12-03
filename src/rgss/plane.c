@@ -20,6 +20,11 @@ typedef struct {
 
 static void draw_plane(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static void mark_plane(mrb_state *mrb, Drawable *d) {
+    Plane *p = (Plane *)d;
+    if (p->bitmap) rgss_mark_bitmap(p->bitmap);
+}
+
 static void plane_free(mrb_state *mrb, void *p) {
     Plane *pl = p;
     if (!pl->disposed) drawable_unlink(&pl->base);
@@ -55,6 +60,7 @@ static mrb_value plane_init(mrb_state *mrb, mrb_value self) {
     p->color = DATA_PTR(c);
     p->tone = DATA_PTR(t);
     drawable_link(&p->base, draw_plane);
+    p->base.mark = mark_plane;
     return self;
 }
 
