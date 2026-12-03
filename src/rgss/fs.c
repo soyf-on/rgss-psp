@@ -13,10 +13,45 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// Non-ASCII bytes in file names written as %XX (uppercase hex), e.g.
+// "ダンジョンA1" -> "%E3%83%80...A1". The PSP's file API can't open names with
+// Japanese characters, so tools/psp_install.py stores such files under this
+// encoding; lookups fall back to it.
+static int encode_path(const char *path, char *out, size_t outsize) {
+    size_t o = 0;
+    int changed = 0;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        if (*p >= 0x80) {
+            if (o + 4 > outsize) return 0;
+            o += (size_t)snprintf(out + o, outsize - o, "%%%02X", *p);
+            changed = 1;
+        } else {
+            if (o + 2 > outsize) return 0;
+            out[o++] = (char)*p;
+        }
+    }
+    out[o] = '\0';
+    return changed;
+}
+
+static const char *find_case_insensitive(const char *path, char *buf, size_t bufsize);
+
 const char *rgss_find_path(const char *path, char *buf, size_t bufsize) {
     struct stat st;
     if (stat(path, &st) == 0) return path;
-    // Rebuild the path component by component, matching names case-insensitively.
+    char enc[512];
+    if (encode_path(path, enc, sizeof enc)) {
+        if (stat(enc, &st) == 0 && strlen(enc) < bufsize) {
+            strcpy(buf, enc);
+            return buf;
+        }
+        return find_case_insensitive(enc, buf, bufsize);
+    }
+    return find_case_insensitive(path, buf, bufsize);
+}
+
+// Rebuilds `path` component by component, matching names ignoring case.
+static const char *find_case_insensitive(const char *path, char *buf, size_t bufsize) {
     size_t len = strlen(path);
     if (len + 1 > bufsize) return NULL;
     char *work = malloc(len + 1);

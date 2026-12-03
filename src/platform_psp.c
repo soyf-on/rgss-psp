@@ -96,10 +96,12 @@ static unsigned argb_to_abgr(unsigned c) {
 unsigned long plat_time_us(void) { return sceKernelGetSystemTimeLow(); }
 
 int plat_init(void) {
-    // Log file (stdout/stderr) next to the EBOOT.
+    // Log file next to the EBOOT; stderr shares the same stream (opening the
+    // file twice made the two overwrite each other), flushed line by line so
+    // a crash doesn't lose the last messages.
     freopen("rgss_log.txt", "w", stdout);
-    freopen("rgss_log.txt", "a", stderr);
-    setvbuf(stderr, NULL, _IONBF, 0);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    stderr = stdout;
     int thid = sceKernelCreateThread("cb", callback_thread, 0x11, 0xFA0, 0, 0);
     if (thid >= 0) sceKernelStartThread(thid, 0, 0);
 
