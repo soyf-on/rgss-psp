@@ -20,6 +20,7 @@ To play, you need your **own legally bought copy** of the game; a converter
   [PPSSPP](https://www.ppsspp.org/) emulator
 - [pspdev](https://github.com/pspdev/pspdev) toolchain (set `PSPDEV`, default `~/pspdev`)
 - Ruby + rake on the host (to build mruby)
+- For the desktop build: SDL2 and CMake
 
 ## Building
 
@@ -29,21 +30,31 @@ cd rgss-psp
 ./build.sh
 ```
 
-This produces `build/psp/EBOOT.PBP`. Copy it to `PSP/GAME/rgss-psp/` on the
-memory stick, or open it directly in PPSSPP.
+This produces:
+
+- `build/psp/EBOOT.PBP`: copy it to `PSP/GAME/rgss-psp/` on the memory
+  stick, or open it in PPSSPP.
+- `build/desktop/rgss_psp`: the same engine as a PC window (480×272 shown
+  scaled), for fast testing. Keys: arrows = d-pad, Z = ✕, X = ○, A = □,
+  S = △, Q/W = L/R, Enter = Start, Backspace = Select, Esc = quit.
+
+`./build.sh psp` or `./build.sh desktop` builds just one.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/` | C side: GU rendering, input, mruby bindings |
+| `src/platform.h` | The hardware interface the engine uses |
+| `src/platform_psp.c` / `platform_sdl.c` | PSP (GU) and desktop (SDL2) implementations |
+| `src/main.c` | Engine core: mruby setup, bindings, main loop |
 | `ruby/` | Ruby side, precompiled to bytecode at build time |
+| `tools/` | Dev helpers |
 | `build_config/psp.rb` | mruby cross-build config |
 | `vendor/mruby` | mruby (submodule) |
 
 ## Roadmap
 
-1. ~~Toolchain + mruby on PSP~~
+1. ~~Toolchain + mruby on PSP~~, ~~desktop build~~
 2. RGSS3 classes: `Bitmap`, `Sprite`, `Viewport`, `Window`, `Tilemap`, `Plane`
 3. `Input`, `Audio`, `Graphics`, `RPG::*` data + `Marshal` loading
 4. PC converter (assets downsized/re-encoded for PSP memory)

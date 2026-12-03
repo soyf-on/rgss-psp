@@ -1,10 +1,31 @@
-# mruby build config: a host build (gives us `mrbc` to precompile Ruby on the PC)
-# plus the PSP cross build that gets linked into EBOOT.PBP.
-# Based on vendor/mruby/build_config/playstationportable.rb.
+# mruby build config. Three builds:
+#   host    - gives us `mrbc` to precompile Ruby on the PC
+#   desktop - libmruby for the SDL2 desktop build (same gems as the PSP)
+#   psp     - libmruby cross-compiled for the PSP
+# The PSP part is based on vendor/mruby/build_config/playstationportable.rb.
+
+# Keep desktop and PSP identical so code that works on PC works on the PSP.
+ENGINE_GEMS = %w[
+  mruby-metaprog mruby-pack mruby-sprintf mruby-math mruby-time mruby-struct
+  mruby-compar-ext mruby-enum-ext mruby-string-ext mruby-numeric-ext
+  mruby-array-ext mruby-hash-ext mruby-range-ext mruby-proc-ext
+  mruby-symbol-ext mruby-random mruby-object-ext mruby-objectspace
+  mruby-fiber mruby-enumerator mruby-enum-lazy mruby-toplevel-ext
+  mruby-kernel-ext mruby-class-ext mruby-compiler mruby-binding mruby-catch
+  mruby-enum-chain mruby-error mruby-exit mruby-proc-binding
+  mruby-regexp mruby-eval mruby-method mruby-set
+]
 
 MRuby::Build.new do |conf|
   toolchain :gcc
   conf.gembox "default"
+end
+
+MRuby::Build.new("desktop") do |conf|
+  toolchain :gcc
+  conf.cc.flags << "-O2"
+  conf.bins = []
+  ENGINE_GEMS.each { |g| conf.gem core: g }
 end
 
 MRuby::CrossBuild.new("psp") do |conf|
@@ -37,14 +58,5 @@ MRuby::CrossBuild.new("psp") do |conf|
   conf.bins = []
   conf.build_mrbtest_lib_only
 
-  %w[
-    mruby-metaprog mruby-pack mruby-sprintf mruby-math mruby-time mruby-struct
-    mruby-compar-ext mruby-enum-ext mruby-string-ext mruby-numeric-ext
-    mruby-array-ext mruby-hash-ext mruby-range-ext mruby-proc-ext
-    mruby-symbol-ext mruby-random mruby-object-ext mruby-objectspace
-    mruby-fiber mruby-enumerator mruby-enum-lazy mruby-toplevel-ext
-    mruby-kernel-ext mruby-class-ext mruby-compiler mruby-binding mruby-catch
-    mruby-enum-chain mruby-error mruby-exit mruby-proc-binding
-    mruby-regexp mruby-eval mruby-method mruby-set
-  ].each { |g| conf.gem core: g }
+  ENGINE_GEMS.each { |g| conf.gem core: g }
 end

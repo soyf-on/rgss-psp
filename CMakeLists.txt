@@ -9,28 +9,40 @@ set(MRBC ${MRUBY_BUILD}/host/bin/mrbc)
 
 # Precompile the Ruby side to bytecode embedded as a C array, so the PSP
 # doesn't spend RAM and time parsing it at startup.
+# Files are compiled into one blob and run in this order.
+set(RUBY_SOURCES
+  ${CMAKE_SOURCE_DIR}/ruby/kernel.rb
+  ${CMAKE_SOURCE_DIR}/ruby/main.rb
+)
 add_custom_command(
   OUTPUT ${CMAKE_BINARY_DIR}/main_rb.c
-  COMMAND ${MRBC} -Bmain_rb -o ${CMAKE_BINARY_DIR}/main_rb.c ${CMAKE_SOURCE_DIR}/ruby/main.rb
-  DEPENDS ${CMAKE_SOURCE_DIR}/ruby/main.rb ${MRBC}
+  COMMAND ${MRBC} -Bmain_rb -o ${CMAKE_BINARY_DIR}/main_rb.c ${RUBY_SOURCES}
+  DEPENDS ${RUBY_SOURCES} ${MRBC}
 )
 
-add_executable(rgss_psp
+set(CORE_SOURCES
   src/main.c
-  src/compat.c
   ${CMAKE_BINARY_DIR}/main_rb.c
 )
 
-target_compile_options(rgss_psp PRIVATE -Wall -O2 -G0)
-target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET)
-target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/psp/include)
-target_link_libraries(rgss_psp PRIVATE
-  ${MRUBY_BUILD}/psp/lib/libmruby.a m
-  pspgu pspge pspdisplay pspctrl
-)
+if(PSP)
+  set(MRUBY_TARGET psp)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/compat.c)
+  target_compile_options(rgss_psp PRIVATE -G0)
+  target_link_libraries(rgss_psp PRIVATE pspgu pspge pspdisplay pspctrl)
+  create_pbp_file(
+    TARGET rgss_psp
+    TITLE "RGSS PSP"
+    BUILD_PRX
+  )
+else()
+  set(MRUBY_TARGET desktop)
+  find_package(SDL2 REQUIRED)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
+  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2)
+endif()
 
-create_pbp_file(
-  TARGET rgss_psp
-  TITLE "RGSS PSP"
-  BUILD_PRX
-)
+target_compile_options(rgss_psp PRIVATE -Wall -O2)
+target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET)
+target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
+target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
