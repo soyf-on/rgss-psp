@@ -42,6 +42,10 @@ end
 MRuby::CrossBuild.new("psp") do |conf|
   toolchain :gcc
   conf.defines.concat ENGINE_DEFINES
+  # NaN boxing: 8-byte values with Floats stored inline (full double
+  # precision). The 32-bit default (word boxing) puts every Float on the heap,
+  # and RGSS scripts compute with floats every frame. Must match CMakeLists.txt.
+  conf.defines << "MRB_NAN_BOXING"
 
   pspdev = ENV["PSPDEV"] || File.expand_path("~/pspdev")
   bin = "#{pspdev}/bin"

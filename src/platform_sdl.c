@@ -29,6 +29,7 @@ static SDL_Texture *device; // render target: the PSP screen
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
 static float tf_scale = 1, tf_x = 0, tf_y = 0; // see plat_set_transform
 unsigned plat_draw_count;
+unsigned long plat_wait_us; // time waiting for the display (stats)
 
 unsigned long plat_time_us(void) {
     return (unsigned long)(SDL_GetPerformanceCounter() * 1000000 / SDL_GetPerformanceFrequency());

@@ -58,8 +58,9 @@ if(PSP)
   set(MRUBY_TARGET psp)
   add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/compat.c)
   target_compile_options(rgss_psp PRIVATE -G0)
+  target_compile_definitions(rgss_psp PRIVATE MRB_NAN_BOXING) # matches build_config/psp.rb
   target_include_directories(rgss_psp PRIVATE ${PSPDEV}/psp/include/freetype2)
-  target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl)
+  target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl psppower)
   # MEMSIZE 1: use all RAM the model has (52 MB for homebrew on PSP-2000/3000
   # instead of 24 MB); games need it.
   create_pbp_file(
@@ -73,7 +74,7 @@ else()
   find_package(SDL2 REQUIRED)
   find_package(Freetype REQUIRED)
   find_package(ZLIB REQUIRED)
-  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c src/profiler.c)
   target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB)
 endif()
 

@@ -11,6 +11,7 @@
 #include <pspdisplay.h>
 #include <pspgu.h>
 #include <pspctrl.h>
+#include <psppower.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +25,17 @@ PSP_HEAP_SIZE_KB(-1024); // give the heap all free RAM except 1 MB
 
 #define BUF_W 512 // the PSP framebuffer is 512 pixels wide in memory
 
-static unsigned int __attribute__((aligned(16))) gu_list[0x10000];
+// GPU command list for one frame (commands + vertices). Draws are skipped
+// rather than overflowing it (see list_room).
+#define GU_LIST_BYTES (1024 * 1024)
+static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_BYTES / 4];
+
+// Frames are pipelined: plat_end_frame hands the list to the GPU and returns;
+// the GPU draws while the game's scripts compute the next frame, and
+// plat_begin_frame waits for it (finish_previous) and shows the result.
+static int gpu_pending;
+static unsigned long last_swap_us;
+unsigned long plat_wait_us; // time spent waiting for the GPU / display (stats)
 
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
 
@@ -59,8 +70,14 @@ struct PlatTexture {
     unsigned long version; // bumped by plat_tex_dirty (global order)
 };
 
+static volatile int exited;
+
+// HOME -> "Yes": ask the game loop to stop; if it doesn't within 3 s (stuck
+// somewhere), exit anyway so the PSP never hangs on "Please wait".
 static int exit_callback(int arg1, int arg2, void *common) {
     running = 0;
+    for (int i = 0; i < 150 && !exited; i++) sceKernelDelayThread(20000);
+    if (!exited) sceKernelExitGame();
     return 0;
 }
 
@@ -120,6 +137,8 @@ int plat_init(void) {
 }
 
 void plat_shutdown(void) {
+    exited = 1;
+    sceGuSync(0, 0);
     sceGuTerm();
     sceKernelExitGame();
 }
@@ -145,7 +164,28 @@ void plat_poll(void) {
 
 unsigned plat_buttons(void) { return buttons; }
 
+static void save_shot(void);
+
+// Waits for the GPU to finish the previous frame and shows it.
+static void finish_previous(void) {
+    if (!gpu_pending) return;
+    unsigned long t0 = plat_time_us();
+    sceGuSync(0, 0);
+    for (int i = 0; i < nshots; i++)
+        if (shot_frames[i] == frame_no) save_shot();
+    // Hold at most 60 fps; when we're already late, show the frame right away
+    // (the swap itself happens at the next vblank without blocking).
+    if (plat_time_us() - last_swap_us < 16000) sceDisplayWaitVblankStart();
+    disp_buf = draw_buf;
+    draw_buf = sceGuSwapBuffers();
+    last_swap_us = plat_time_us();
+    plat_wait_us += last_swap_us - t0;
+    gpu_pending = 0;
+}
+
 void plat_begin_frame(unsigned clear_argb) {
+    finish_previous();
+    scePowerTick(PSP_POWER_TICK_ALL); // the game is running: no auto-sleep
     sceGuStart(GU_DIRECT, gu_list);
     sceGuClearColor(argb_to_abgr(clear_argb));
     sceGuClear(GU_COLOR_BUFFER_BIT);
@@ -168,17 +208,18 @@ static void save_shot(void) {
 }
 
 void plat_end_frame(void) {
-    sceGuFinish();
-    sceGuSync(0, 0);
+    sceGuFinish(); // the GPU starts drawing; we return to the game
+    gpu_pending = 1;
     frame_no++;
-    for (int i = 0; i < nshots; i++)
-        if (shot_frames[i] == frame_no) save_shot();
-    sceDisplayWaitVblankStart();
-    disp_buf = draw_buf;
-    draw_buf = sceGuSwapBuffers();
+}
+
+// True if the command list has room for `bytes` more (plus a safety margin).
+static int list_room(int bytes) {
+    return sceGuCheckList() + bytes + 4096 < GU_LIST_BYTES;
 }
 
 void plat_snapshot(uint32_t *dst, int dst_stride) { // the device screen
+    finish_previous(); // make sure the last frame is complete and shown
     // Through the uncached VRAM mirror, so we read what the GPU wrote.
     const uint32_t *vram = (const uint32_t *)(0x44000000 + (uintptr_t)disp_buf);
     for (int y = 0; y < PLAT_SCREEN_H; y++)
@@ -187,6 +228,7 @@ void plat_snapshot(uint32_t *dst, int dst_stride) { // the device screen
 }
 
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb) {
+    if (!list_room(64)) return;
     ColorVertex *v = sceGuGetMemory(2 * sizeof(ColorVertex));
     unsigned col = argb_to_abgr(argb);
     int x0 = (int)(x * tf_scale + tf_x), y0 = (int)(y * tf_scale + tf_y);
@@ -277,6 +319,8 @@ static void set_blend(int blend) {
 
 void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
+    int slices = ((d->sw + SLICE_W - 1) / SLICE_W) * ((d->sh + SLICE_H - 1) / SLICE_H);
+    if (!list_room(256 + slices * 64)) return;
     plat_draw_count++;
     if (t->dirty) {
         // Pixels were written through the CPU cache; push them to RAM where the GPU reads.
@@ -334,6 +378,7 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
 
 void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
     if (n <= 0 || alpha == 0) return;
+    if (!list_room(256 + n * 48)) return;
     plat_draw_count++;
     if (t->w > 512 || t->h > 512 || tf_scale != 1.0f) { // not bindable / scaled: fall back
         for (int i = 0; i < n; i++) {

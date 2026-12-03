@@ -13,13 +13,16 @@ static int frame_count;
 
 // Frame timing, reported to the log every 300 frames:
 //   script = game logic between frames, draw = building the frame,
-//   end = GPU finishing + waiting for the next 1/60 s tick.
+//   wait = waiting for the GPU to finish the previous frame / for vsync.
 static unsigned long t_frame_end, sum_script, sum_draw, sum_end, max_total;
 static unsigned stat_frames, stat_slow;
 
 static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned long t_end) {
     unsigned long script = t_frame_end ? t_start - t_frame_end : 0;
-    unsigned long draw = t_drawn - t_start, end = t_end - t_drawn;
+    unsigned long end = plat_wait_us; // waiting happens inside the frame calls
+    unsigned long draw = (t_end - t_start) > end ? (t_end - t_start) - end : 0;
+    plat_wait_us = 0;
+    (void)t_drawn;
     sum_script += script;
     sum_draw += draw;
     sum_end += end;
@@ -27,7 +30,7 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
     if (script + draw > 16683) stat_slow++;
     t_frame_end = t_end;
     if (++stat_frames == 300) {
-        printf("[perf] per frame: script %.1f ms, draw %.1f ms, end %.1f ms | worst %.1f ms, %u/300 slow"
+        printf("[perf] per frame: script %.1f ms, draw %.1f ms, wait %.1f ms | worst %.1f ms, %u/300 slow"
                " | draws %u, glyphs %u new/%u cached, window rebuilds %u\n",
                sum_script / 300 / 1000.0, sum_draw / 300 / 1000.0, sum_end / 300 / 1000.0,
                max_total / 1000.0, stat_slow, plat_draw_count / 300,

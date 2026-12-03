@@ -11,6 +11,7 @@
 #include <mruby/irep.h>
 
 #include "platform.h"
+#include "profiler.h"
 #include "rgss/rgss.h"
 
 #ifndef PSP
@@ -84,6 +85,7 @@ int main(int argc, char **argv) {
     if (!dev && run) fprintf(stderr, "can't open %s\n", run);
     if (dev && !run) run = "rgss_dev.rb";
 
+    profiler_start(mrb);
     mrb_load_irep(mrb, setup_rb);
     if (!mrb->exc) {
         if (dev) {
@@ -101,6 +103,7 @@ int main(int argc, char **argv) {
         if (!run) show_error_screen(); // dev scripts just exit
     }
 
+    profiler_report(mrb);
     mrb_close(mrb);
     plat_shutdown();
     return 0;
