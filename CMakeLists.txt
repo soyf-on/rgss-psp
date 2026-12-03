@@ -84,7 +84,7 @@ endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)
 # Must match ENGINE_DEFINES in build_config/psp.rb where they affect headers.
-target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING)
+target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=4096 MRB_IV_CACHE_SIZE=4096)
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
 
