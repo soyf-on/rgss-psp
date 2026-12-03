@@ -190,6 +190,11 @@ int plat_init(void) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
+    // Homebrew starts at 222 MHz; the PSP can do 333 (CPU, RAM bus 166).
+    int clk = scePowerSetClockFrequency(333, 333, 166);
+    printf("cpu %d MHz, bus %d MHz (set: %d)\n", scePowerGetCpuClockFrequency(),
+           scePowerGetBusClockFrequency(), clk);
+
     // VRAM layout: two 32-bit colour buffers (draw + display), no depth buffer.
     void *fbp0 = (void *)0;
     void *fbp1 = (void *)(BUF_W * PLAT_SCREEN_H * 4);

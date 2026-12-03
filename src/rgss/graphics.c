@@ -11,6 +11,7 @@
 
 RgssPerf rgss_perf;
 static int frame_count;
+static unsigned frames_total; // never reset by scripts
 
 // Frame timing, reported to the log every 300 frames:
 //   script = game logic between frames, draw = building the frame,
@@ -90,6 +91,7 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     perf_frame(t_start, t_drawn, plat_time_us());
     maybe_profile_report(mrb);
     frame_count++;
+    frames_total++;
     if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
 }
 
@@ -100,6 +102,7 @@ static void render_frame(mrb_state *mrb) {
 }
 
 int rgss_frame_count(void) { return frame_count; }
+unsigned rgss_frames_total(void) { return frames_total; }
 
 static mrb_value gfx_update(mrb_state *mrb, mrb_value self) {
     render_frame(mrb);

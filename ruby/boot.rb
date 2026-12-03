@@ -57,6 +57,7 @@ def __rgss_boot
     end
     t = Time.now
     __rgss_eval_script(code, name.to_s)
+    __rgss_apply_speedups(code)
     times << [Time.now - t, name.to_s]
   end
 end

@@ -1,0 +1,36 @@
+--- a/mrbgems/mruby-compiler/src/codegen.c
++++ b/mrbgems/mruby-compiler/src/codegen.c
+@@ -851,6 +851,14 @@
+   gen_S(s, (uint16_t)off);
+ }
+ 
++static mrc_bool
++is_neq_sym(mrc_codegen_scope *s, mrc_sym sym)
++{
++  mrc_int len;
++  const char *name = mrc_sym_name_len(s->c, sym, &len);
++  return name && len == 2 && name[0] == '!' && name[1] == '=';
++}
++
+ static uint32_t
+ genjmp(mrc_codegen_scope *s, mrc_code i, uint32_t pc)
+ {
+@@ -2648,6 +2656,18 @@
+   else if (!noop && sym == MRC_OPSYM_2(aset) && n == 2)  {
+     genop_1(s, OP_SETIDX, cursp());
+   }
++  else if (!noop && n == 1 && is_neq_sym(s, sym))  {
++    /* a != b as (a == b) ? false : true, inline instead of calling
++       BasicObject#!= (assumes no class redefines !=) */
++    uint32_t p1, p2;
++    genop_1(s, OP_EQ, cursp());
++    p1 = genjmp2(s, OP_JMPNOT, cursp(), JMPLINK_START, 1);
++    genop_1(s, OP_LOADFALSE, cursp());
++    p2 = genjmp_0(s, OP_JMP);
++    dispatch(s, p1);
++    genop_1(s, OP_LOADTRUE, cursp());
++    dispatch(s, p2);
++  }
+   else if (!noop && n == 0 && gen_uniop(s, sym, cursp())) {
+     /* constant folding succeeded */
+   }

@@ -24,18 +24,30 @@
 
 #define SLOTS 16384
 #define C_FUNC_MARKER ((const struct RProc *)1)
-typedef struct { const struct RProc *proc; mrb_sym mid; unsigned self, total; } Entry;
+#define NEW_CALLER_MARKER ((const struct RProc *)3) // object creation, keyed by new's caller
+#define C_ANON_MARKER ((const struct RProc *)2) // nameless C frame, keyed by its caller's name
+// file: the script's name, taken when first seen (blocks' procs may be freed by the report).
+typedef struct { const struct RProc *proc; mrb_sym mid, file; unsigned char cfunc; unsigned self, total; } Entry;
 static Entry table[SLOTS];
 static mrb_state *prof_mrb;
+unsigned rgss_frames_total(void);
+static int report_lines = 30;
+static unsigned start_frame; // desktop: RGSS_PROFILE=<frame> samples from that frame on
 static unsigned samples, native_samples, frame_samples;
-static mrb_sym sym_update, sym_boot_update; // Graphics.update and its alias
+static mrb_sym sym_update, sym_boot_update, sym_initialize; // Graphics.update and its alias
 
 static Entry *slot(const struct RProc *proc, mrb_sym mid) {
     unsigned h = (unsigned)(((uintptr_t)proc >> 4) * 2654435761u) ^ (mid * 40503u);
     for (unsigned i = 0; i < SLOTS; i++) {
         Entry *e = &table[(h + i) & (SLOTS - 1)];
         if (e->proc == proc && e->mid == mid) return e;
-        if (!e->proc) { e->proc = proc; e->mid = mid; return e; }
+        if (!e->proc) {
+            e->proc = proc; e->mid = mid;
+            if ((uintptr_t)proc <= 3 || MRB_PROC_CFUNC_P(proc)) e->cfunc = 1;
+            else if (proc->body.irep && proc->body.irep->debug_info && proc->body.irep->debug_info->flen > 0)
+                e->file = proc->body.irep->debug_info->files[0]->filename_sym;
+            return e;
+        }
     }
     return NULL;
 }
@@ -43,6 +55,7 @@ static Entry *slot(const struct RProc *proc, mrb_sym mid) {
 static void take_sample(void) {
     mrb_state *mrb = prof_mrb;
     if (!mrb || !mrb->c || !mrb->c->ci) return;
+    if (rgss_frames_total() < start_frame) return;
     mrb_callinfo *ci = mrb->c->ci, *base = mrb->c->cibase;
     // Frame drawing (Graphics.update, a C function) isn't script time: skip.
     if (plat_waiting) { frame_samples++; return; } // waiting for GPU/vsync
@@ -58,9 +71,18 @@ static void take_sample(void) {
     for (; ci >= base && nseen < 48; ci--) {
         // C methods without a proc get a shared marker, told apart by name.
         const struct RProc *key = ci->proc ? ci->proc : C_FUNC_MARKER;
-        Entry *e = slot(key, ci->mid);
+        mrb_sym mid = ci->mid;
+        if (!ci->proc && !mid && ci > base) { key = C_ANON_MARKER; mid = ci[-1].mid; }
+        Entry *e = slot(key, mid);
         if (!e) continue;
-        if (top) { e->self++; top = 0; }
+        if (top) {
+            e->self++; top = 0;
+            // Who creates objects: [C]#initialize credited to new's caller.
+            if (!ci->proc && ci->mid == sym_initialize && ci - 2 >= base) {
+                Entry *w = slot(NEW_CALLER_MARKER, ci[-2].mid);
+                if (w) w->self++;
+            }
+        }
         int dup = 0;
         for (int i = 0; i < nseen; i++) if (seen[i] == e) dup = 1;
         if (!dup) { e->total++; seen[nseen++] = e; }
@@ -90,8 +112,11 @@ void profiler_start(mrb_state *mrb) {
     fclose(f);
 #else
     if (!getenv("RGSS_PROFILE")) return;
+    start_frame = (unsigned)atoi(getenv("RGSS_PROFILE"));
+    if (getenv("RGSS_PROFILE_LINES")) report_lines = atoi(getenv("RGSS_PROFILE_LINES"));
 #endif
     sym_update = mrb_intern_lit(mrb, "update");
+    sym_initialize = mrb_intern_lit(mrb, "initialize");
     sym_boot_update = mrb_intern_lit(mrb, "__psp_boot_update");
     prof_mrb = mrb;
 #ifdef PSP
@@ -170,11 +195,10 @@ static int by_total(const void *a, const void *b) { return (int)((const Entry *)
 
 static void name_of(mrb_state *mrb, const Entry *e, char *buf, size_t n) {
     const char *file = "?";
-    if (e->proc == C_FUNC_MARKER || MRB_PROC_CFUNC_P(e->proc)) file = "[C]";
-    else if (e->proc->body.irep) {
-        const char *f = mrb_debug_get_filename(mrb, e->proc->body.irep, 0);
-        if (f) file = f;
-    }
+    if (e->proc == NEW_CALLER_MARKER) file = "[C initialize, from .new in]";
+    else if (e->proc == C_ANON_MARKER) file = "[C, nameless, called from]";
+    else if (e->cfunc) file = "[C]";
+    else if (e->file) file = mrb_sym_name(mrb, e->file);
     snprintf(buf, n, "%s#%s", file, e->mid ? mrb_sym_name(mrb, e->mid) : "(block)");
 }
 
@@ -198,13 +222,13 @@ void profiler_report(mrb_state *mrb, int reset) {
            samples, frame_samples, samples ? 100.0 * native_samples / samples : 0);
     qsort(copy, n, sizeof *copy, by_self);
     printf("[profile] top by own time (method itself, excluding calls):\n");
-    for (int i = 0; i < n && i < 30; i++) {
+    for (int i = 0; i < n && i < report_lines; i++) {
         name_of(mrb, &copy[i], name, sizeof name);
         printf("  %5.1f%%  %s\n", 100.0 * copy[i].self / samples, name);
     }
     qsort(copy, n, sizeof *copy, by_total);
     printf("[profile] top by total time (including what it calls):\n");
-    for (int i = 0; i < n && i < 30; i++) {
+    for (int i = 0; i < n && i < report_lines; i++) {
         name_of(mrb, &copy[i], name, sizeof name);
         printf("  %5.1f%%  %s\n", 100.0 * copy[i].total / samples, name);
     }
