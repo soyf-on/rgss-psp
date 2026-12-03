@@ -12,6 +12,7 @@
 #include <mruby/array.h>
 #include <mruby/class.h>
 #include <mruby/error.h>
+#include <mruby/gc.h>
 #include <mruby/hash.h>
 #include <mruby/string.h>
 #include <mruby/variable.h>
@@ -29,6 +30,7 @@ typedef struct {
     mrb_value objects;   // Array: every object in the order it appeared (for '@' links)
     mrb_sym *syms;       // symbols in the order they appeared (for ';' links)
     int nsyms, capsyms;
+    int gc_was_disabled;
 } Loader;
 
 static void truncated(Loader *L) {
@@ -350,6 +352,7 @@ static mrb_value load_cleanup(mrb_state *mrb, mrb_value data) {
     Loader *L = mrb_cptr(data);
     mrb_free(mrb, L->syms);
     L->syms = NULL;
+    mrb->gc.disabled = L->gc_was_disabled;
     return mrb_nil_value();
 }
 
@@ -360,7 +363,11 @@ static mrb_value marshal_load_bytes_n(mrb_state *mrb, const char *data, size_t l
         mrb_raisef(mrb, E_TYPE_ERROR, "incompatible marshal file format (can't be read) %d.%d",
                    (int)(unsigned char)data[0], (int)(unsigned char)data[1]);
     Loader L = { mrb, (const unsigned char *)data + 2, (const unsigned char *)data + len,
-                 mrb_ary_new(mrb), NULL, 0, 0 };
+                 mrb_ary_new(mrb), NULL, 0, 0, mrb->gc.disabled };
+    // Everything loaded stays reachable from the object table anyway, so pause
+    // the GC: otherwise it keeps re-scanning the (large) heap while thousands
+    // of objects are created (15x slower during a game's startup).
+    mrb->gc.disabled = TRUE;
     // The object table (in the GC arena) keeps everything loaded so far alive.
     int ai = mrb_gc_arena_save(mrb);
     mrb_gc_protect(mrb, L.objects);

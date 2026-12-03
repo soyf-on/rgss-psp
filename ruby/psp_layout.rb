@@ -5,6 +5,17 @@
 # Spriteset_Map structure.
 
 def __rgss_install_psp_layout
+  # Report how long data loading took, once, on the first frame.
+  Graphics.singleton_class.class_eval do
+    alias_method :__psp_boot_update, :update
+    def update
+      unless $__rgss_boot_reported
+        $__rgss_boot_reported = true
+        puts "[boot] load_data total so far: #{($__rgss_load_time * 1000).round} ms"
+      end
+      __psp_boot_update
+    end
+  end
   return unless defined?(Spriteset_Map) && defined?(Game_Player)
 
   Spriteset_Map.class_eval do

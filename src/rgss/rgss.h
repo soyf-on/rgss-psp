@@ -139,6 +139,15 @@ static inline double clamp_dbl(double v, double lo, double hi) { return v < lo ?
 // else the real path written into buf, else NULL.
 const char *rgss_find_path(const char *path, char *buf, size_t bufsize);
 
+// Performance counters, reset every report (see graphics.c).
+typedef struct {
+    unsigned draws;          // texture draw calls
+    unsigned glyph_renders;  // glyphs rendered by FreeType (cache misses)
+    unsigned glyph_hits;     // glyphs served from the cache
+    unsigned window_rebuilds;// window background/cursor images rebuilt
+} RgssPerf;
+extern RgssPerf rgss_perf;
+
 // Raise RGSSError("disposed <what>").
 void rgss_raise_disposed(mrb_state *mrb, const char *what);
 

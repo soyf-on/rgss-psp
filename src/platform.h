@@ -39,6 +39,11 @@ enum {
     PLAT_BTN_SQUARE   = 1 << 11,
 };
 
+// Microseconds from some fixed point (for timing).
+unsigned long plat_time_us(void);
+// Draw calls made so far (for performance stats).
+extern unsigned plat_draw_count;
+
 // Returns 0 on success.
 int plat_init(void);
 void plat_shutdown(void);

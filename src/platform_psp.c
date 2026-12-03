@@ -1,5 +1,7 @@
 // PSP implementation of platform.h, drawing with the GU.
 //
+// Output written with printf goes to rgss_log.txt in the game folder.
+//
 // Developer option: a file rgss_shot.txt in the game folder listing frame
 // numbers makes those frames get saved as rgss_shot_<frame>.png, with memory
 // use printed to the log.
@@ -32,6 +34,7 @@ void plat_set_game_size(int w, int h) {
 }
 
 static float tf_scale = 1, tf_x = 0, tf_y = 0; // see plat_set_transform
+unsigned plat_draw_count;
 
 void plat_set_transform(float scale, float off_x, float off_y) {
     tf_scale = scale;
@@ -73,7 +76,13 @@ static unsigned argb_to_abgr(unsigned c) {
     return (c & 0xFF00FF00) | ((c & 0xFF) << 16) | ((c >> 16) & 0xFF);
 }
 
+unsigned long plat_time_us(void) { return sceKernelGetSystemTimeLow(); }
+
 int plat_init(void) {
+    // Log file (stdout/stderr) next to the EBOOT.
+    freopen("rgss_log.txt", "w", stdout);
+    freopen("rgss_log.txt", "a", stderr);
+    setvbuf(stderr, NULL, _IONBF, 0);
     int thid = sceKernelCreateThread("cb", callback_thread, 0x11, 0xFA0, 0, 0);
     if (thid >= 0) sceKernelStartThread(thid, 0, 0);
 
@@ -268,6 +277,7 @@ static void set_blend(int blend) {
 
 void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
+    plat_draw_count++;
     if (t->dirty) {
         // Pixels were written through the CPU cache; push them to RAM where the GPU reads.
         sceKernelDcacheWritebackRange(t->px, t->stride * t->h * 4);
@@ -324,6 +334,7 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
 
 void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
     if (n <= 0 || alpha == 0) return;
+    plat_draw_count++;
     if (t->w > 512 || t->h > 512 || tf_scale != 1.0f) { // not bindable / scaled: fall back
         for (int i = 0; i < n; i++) {
             PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx, q[i].dy, q[i].w, q[i].h, alpha, blend, 0 };

@@ -301,6 +301,7 @@ static PlatTexture *background_image(Window *w, Bitmap *skin) {
         w->bg_back_opacity == w->back_opacity && !plat_tex_is_dirty_since(skin->tex, w->bg_cache))
         return w->bg_cache;
     if (w->bg_cache) plat_tex_destroy(w->bg_cache);
+    rgss_perf.window_rebuilds++;
     w->bg_cache = plat_tex_create(w->width, w->height);
     if (!w->bg_cache) return NULL;
     w->bg_skin = skin;
@@ -328,6 +329,7 @@ static PlatTexture *cursor_image(Window *w, Bitmap *skin, int cw, int ch) {
         !plat_tex_is_dirty_since(skin->tex, w->cur_cache))
         return w->cur_cache;
     if (w->cur_cache) plat_tex_destroy(w->cur_cache);
+    rgss_perf.window_rebuilds++;
     w->cur_cache = plat_tex_create(cw, ch);
     if (!w->cur_cache) return NULL;
     w->cur_skin = skin;

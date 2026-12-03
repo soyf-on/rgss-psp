@@ -10,6 +10,7 @@ if File.exist?("Data/Scripts.rvdata2")
   __rgss_boot
   return
 end
+# (data loading time is printed by DataManager hooks; see ruby/boot.rb)
 
 puts "rgss-psp test scene, mruby #{MRUBY_VERSION}"
 puts "font found: #{Font.exist?("DejaVu Sans")}"

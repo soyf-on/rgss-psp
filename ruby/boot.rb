@@ -31,13 +31,31 @@ def msgbox_p(*args)
   args.size <= 1 ? args.first : args
 end
 
+# Startup timing goes to the log: total, slowest scripts, data loading.
+$__rgss_load_time = 0.0
+alias __rgss_load_data load_data
+def load_data(path)
+  t = Time.now
+  r = __rgss_load_data(path)
+  $__rgss_load_time += Time.now - t
+  r
+end
+
 def __rgss_boot
+  t0 = Time.now
   $RGSS_SCRIPTS = load_data("Data/Scripts.rvdata2")
+  times = []
   $RGSS_SCRIPTS.each do |script|
     _id, name, data = script
     code = Zlib::Inflate.inflate(data)
     script[3] = code
-    __rgss_install_psp_layout if name.to_s == "Main" # just before the game starts
+    if name.to_s == "Main" # the game starts here: report startup first
+      __rgss_install_psp_layout
+      slow = times.sort_by { |t, _| -t }.first(8).map { |t, n| "#{n} #{(t * 1000).round}ms" }
+      puts "[boot] scripts loaded in #{((Time.now - t0) * 1000).round} ms; slowest: #{slow.join(", ")}"
+    end
+    t = Time.now
     __rgss_eval_script(code, name.to_s)
+    times << [Time.now - t, name.to_s]
   end
 end

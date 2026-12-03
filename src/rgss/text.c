@@ -3,7 +3,11 @@
 // Font object's settings (name, size, bold, colours, ...) live in Ruby
 // (ruby/font.rb) and are read here when drawing.
 //
-// TODO: glyph cache (speed on PSP); check RGSS's exact size/baseline metrics.
+// Speed: a font file is read into RAM the first time it's used (FreeType
+// would otherwise read the memory stick for every glyph), and rendered glyphs
+// are cached.
+//
+// TODO: check RGSS's exact size/baseline metrics.
 #include "rgss.h"
 
 #include <ft2build.h>
@@ -24,7 +28,10 @@
 
 typedef struct {
     FT_Face face;
-    int bold, italic; // the file's own style
+    int bold, italic;  // the file's own style
+    char path[512];
+    int in_memory;     // face re-opened from a RAM copy of the file
+    int cur_size;      // last size set with FT_Set_Pixel_Sizes
 } FaceEntry;
 
 static FT_Library ft;
@@ -53,10 +60,42 @@ static void load_fonts(void) {
             fprintf(stderr, "can't load font %s\n", path);
             continue;
         }
-        faces[face_count++] = (FaceEntry){ f, (f->style_flags & FT_STYLE_FLAG_BOLD) != 0,
-                                           (f->style_flags & FT_STYLE_FLAG_ITALIC) != 0 };
+        FaceEntry *fe = &faces[face_count++];
+        *fe = (FaceEntry){ f, (f->style_flags & FT_STYLE_FLAG_BOLD) != 0,
+                           (f->style_flags & FT_STYLE_FLAG_ITALIC) != 0, "", 0, 0 };
+        snprintf(fe->path, sizeof fe->path, "%s", path);
     }
     closedir(dir);
+}
+
+// Switches a face to a RAM copy of its file (once, when first drawn with).
+static void face_to_memory(FaceEntry *fe) {
+    if (fe->in_memory) return;
+    fe->in_memory = 1;
+    FILE *f = fopen(fe->path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = n > 0 ? malloc((size_t)n) : NULL; // kept for the face's lifetime
+    if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n) {
+        FT_Face mem;
+        if (FT_New_Memory_Face(ft, buf, n, 0, &mem) == 0) {
+            FT_Done_Face(fe->face);
+            fe->face = mem;
+            fe->cur_size = 0;
+            buf = NULL;
+        }
+    }
+    free(buf);
+    fclose(f);
+}
+
+static void face_set_size(FaceEntry *fe, int size) {
+    if (fe->cur_size != size) {
+        FT_Set_Pixel_Sizes(fe->face, 0, (FT_UInt)size);
+        fe->cur_size = size;
+    }
 }
 
 // Best face for one family name: exact style first, then any style of that family.
@@ -110,7 +149,10 @@ static void read_font(mrb_state *mrb, mrb_value bitmap, FontSpec *fs) {
     fs->color = *rgss_get_color(mrb, ivar(mrb, font, "@color"));
     fs->out_color = *rgss_get_color(mrb, ivar(mrb, font, "@out_color"));
     fs->fe = find_face(mrb, ivar(mrb, font, "@name"), fs->bold, fs->italic);
-    if (fs->fe) FT_Set_Pixel_Sizes(fs->fe->face, 0, (FT_UInt)fs->size);
+    if (fs->fe) {
+        face_to_memory(fs->fe);
+        face_set_size(fs->fe, fs->size);
+    }
 }
 
 // --- Layout ----------------------------------------------------------------
@@ -141,6 +183,47 @@ static FT_GlyphSlot render_glyph(const FontSpec *fs, unsigned ch) {
     return f->glyph;
 }
 
+// --- Glyph cache ---------------------------------------------------------------
+// Direct-mapped: each (font, size, style, character) has one slot.
+
+typedef struct {
+    FaceEntry *fe;
+    unsigned ch;
+    unsigned short size;
+    unsigned char bold, italic, used;
+    short left, top, advance;
+    unsigned short w, h;
+    unsigned char *bmp; // w*h coverage values
+} Glyph;
+
+#define GLYPH_SLOTS 2048
+static Glyph glyph_cache[GLYPH_SLOTS];
+
+static const Glyph *get_glyph(const FontSpec *fs, unsigned ch) {
+    unsigned h = (ch * 2654435761u) ^ ((unsigned)fs->size * 40503u) ^ ((unsigned)(fs->fe - faces) << 3) ^
+                 ((unsigned)fs->bold << 1) ^ (unsigned)fs->italic;
+    Glyph *g = &glyph_cache[h & (GLYPH_SLOTS - 1)];
+    if (g->used && g->ch == ch && g->fe == fs->fe && g->size == fs->size && g->bold == fs->bold &&
+        g->italic == fs->italic) {
+        rgss_perf.glyph_hits++;
+        return g;
+    }
+    rgss_perf.glyph_renders++;
+    face_set_size(fs->fe, fs->size);
+    FT_GlyphSlot slot = render_glyph(fs, ch);
+    if (!slot) return NULL;
+    FT_Bitmap *bm = &slot->bitmap;
+    free(g->bmp);
+    g->bmp = bm->width && bm->rows ? malloc((size_t)bm->width * bm->rows) : NULL;
+    if (g->bmp)
+        for (unsigned r = 0; r < bm->rows; r++)
+            memcpy(g->bmp + r * bm->width, bm->buffer + r * bm->pitch, bm->width);
+    *g = (Glyph){ fs->fe, ch, (unsigned short)fs->size, (unsigned char)fs->bold, (unsigned char)fs->italic, 1,
+                  (short)slot->bitmap_left, (short)slot->bitmap_top, (short)(slot->advance.x >> 6),
+                  g->bmp ? (unsigned short)bm->width : 0, g->bmp ? (unsigned short)bm->rows : 0, g->bmp };
+    return g;
+}
+
 static int line_height(const FontSpec *fs) {
     FT_Size_Metrics *m = &fs->fe->face->size->metrics;
     return (int)((m->ascender - m->descender) >> 6);
@@ -150,8 +233,8 @@ static int text_width(const FontSpec *fs, const char *s, size_t len) {
     const unsigned char *p = (const unsigned char *)s, *end = p + len;
     int w = 0;
     while (p < end) {
-        FT_GlyphSlot g = render_glyph(fs, utf8_next(&p, end));
-        if (g) w += (int)(g->advance.x >> 6);
+        const Glyph *g = get_glyph(fs, utf8_next(&p, end));
+        if (g) w += g->advance;
     }
     return w;
 }
@@ -162,22 +245,21 @@ static void render_mask(const FontSpec *fs, const char *s, size_t len,
                         unsigned char *mask, int w, int h, int pen_x, int baseline) {
     const unsigned char *p = (const unsigned char *)s, *end = p + len;
     while (p < end) {
-        FT_GlyphSlot g = render_glyph(fs, utf8_next(&p, end));
+        const Glyph *g = get_glyph(fs, utf8_next(&p, end));
         if (!g) continue;
-        FT_Bitmap *bm = &g->bitmap;
-        int gx = pen_x + g->bitmap_left, gy = baseline - g->bitmap_top;
-        for (unsigned row = 0; row < bm->rows; row++) {
-            int y = gy + (int)row;
+        int gx = pen_x + g->left, gy = baseline - g->top;
+        for (int row = 0; row < g->h; row++) {
+            int y = gy + row;
             if (y < 0 || y >= h) continue;
-            for (unsigned col = 0; col < bm->width; col++) {
-                int x = gx + (int)col;
+            for (int col = 0; col < g->w; col++) {
+                int x = gx + col;
                 if (x < 0 || x >= w) continue;
-                unsigned char v = bm->buffer[row * bm->pitch + col];
+                unsigned char v = g->bmp[row * g->w + col];
                 unsigned char *m = &mask[y * w + x];
                 if (v > *m) *m = v;
             }
         }
-        pen_x += (int)(g->advance.x >> 6);
+        pen_x += g->advance;
     }
 }
 
