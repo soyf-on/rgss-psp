@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""Dev helper: runs the desktop build for a few seconds, screenshots its
-window (Hyprland + grim), then quits it and prints the log.
-Usage: tools/shot.py OUT.png [seconds] [game_dir]"""
-import json, subprocess, sys, time
+"""Dev helper: runs the desktop build off-screen (nothing appears on your
+screen), saves frame N as a PNG and prints the log.
+Usage: tools/shot.py OUT.png [frame] [game_dir]"""
+import os
+import subprocess
+import sys
 
-out = sys.argv[1]
-secs = float(sys.argv[2]) if len(sys.argv) > 2 else 2.5
+out = os.path.abspath(sys.argv[1])
+frame = sys.argv[2] if len(sys.argv) > 2 else "120"
 game = sys.argv[3:4]  # optional game folder (default: next to the executable)
-p = subprocess.Popen(["build/desktop/rgss_psp"] + game, stdout=subprocess.PIPE,
-                     stderr=subprocess.STDOUT, text=True)
-time.sleep(secs)
-clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"],
-                                    capture_output=True, text=True).stdout)
-win = [c for c in clients if c.get("title") == "rgss-psp"]
-if win:
-    (x, y), (w, h) = win[0]["at"], win[0]["size"]
-    subprocess.run(["grim", "-g", f"{x},{y} {w}x{h}", out])
-else:
-    print("!! no window found")
-p.terminate()
-log, _ = p.communicate(timeout=5)
-print(f"exit {p.returncode}\n{log}", end="")
+env = dict(os.environ, RGSS_SHOT=out, RGSS_SHOT_FRAME=frame, SDL_VIDEODRIVER="offscreen")
+if os.path.exists(out):
+    os.remove(out)
+try:
+    p = subprocess.run(["build/desktop/rgss_psp"] + game, env=env, capture_output=True,
+                       text=True, timeout=120)
+    log, code = p.stdout + p.stderr, p.returncode
+except subprocess.TimeoutExpired as e:
+    log, code = (e.stdout or b"").decode() + (e.stderr or b"").decode() + "\n!! timed out", "timeout"
+print(f"exit {code}{'' if os.path.exists(out) else ' (no screenshot)'}\n{log}", end="")

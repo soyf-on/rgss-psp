@@ -113,6 +113,7 @@ void rgss_init_types(mrb_state *mrb);
 void rgss_init_table(mrb_state *mrb);
 void rgss_init_marshal(mrb_state *mrb);
 void rgss_init_fs(mrb_state *mrb);
+void rgss_init_script(mrb_state *mrb);
 void rgss_init_bitmap(mrb_state *mrb);
 void rgss_init_sprite(mrb_state *mrb);
 void rgss_init_viewport(mrb_state *mrb);

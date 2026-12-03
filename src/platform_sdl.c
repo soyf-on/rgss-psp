@@ -1,6 +1,10 @@
 // Desktop implementation of platform.h using SDL2, for fast testing on a PC.
 // The window shows the PSP's 480x272 screen scaled up 2x.
 //
+// Developer options (environment variables):
+//   RGSS_SHOT=out.png [RGSS_SHOT_FRAME=n]  save frame n (default 120) and quit
+//   With SDL_VIDEODRIVER=offscreen nothing appears on screen.
+//
 // Keys: arrows = d-pad, Z = circle (confirm), X = cross (cancel), A = square, S = triangle,
 //       Q/W = L/R triggers, Enter = start, Backspace = select.
 #include "platform.h"
@@ -9,12 +13,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../vendor/stb/stb_image_write.h"
+
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
 static Uint64 next_frame;
 static SDL_BlendMode blend_add, blend_sub;
+static const char *shot_path;
+static long shot_frame, frame_no;
 
 struct PlatTexture {
     int w, h, stride;
@@ -23,13 +32,17 @@ struct PlatTexture {
     int dirty;
 };
 
+// Screenshot runs use a 1x window so the frame can be read back unscaled.
+static int shot_env_scale(void) { return getenv("RGSS_SHOT") ? 1 : 2; }
+
 int plat_init(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return -1;
     }
+    int scale = shot_env_scale();
     window = SDL_CreateWindow("rgss-psp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              PLAT_SCREEN_W * 2, PLAT_SCREEN_H * 2, SDL_WINDOW_RESIZABLE);
+                              PLAT_SCREEN_W * scale, PLAT_SCREEN_H * scale, SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return -1;
@@ -49,6 +62,8 @@ int plat_init(void) {
                                            SDL_BLENDOPERATION_REV_SUBTRACT, SDL_BLENDFACTOR_ZERO,
                                            SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
     next_frame = SDL_GetPerformanceCounter();
+    shot_path = getenv("RGSS_SHOT");
+    shot_frame = getenv("RGSS_SHOT_FRAME") ? atol(getenv("RGSS_SHOT_FRAME")) : 120;
     return 0;
 }
 
@@ -88,7 +103,25 @@ void plat_begin_frame(unsigned c) {
     SDL_RenderClear(renderer);
 }
 
+// Saves the current frame (480x272) as a PNG.
+static void save_shot(void) {
+    static uint32_t px[PLAT_SCREEN_W * PLAT_SCREEN_H];
+    SDL_Rect r = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
+    SDL_RenderSetLogicalSize(renderer, 0, 0); // read in real pixels
+    int ow, oh;
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (ow != PLAT_SCREEN_W || oh != PLAT_SCREEN_H) {
+        fprintf(stderr, "RGSS_SHOT: output is %dx%d, need SDL_VIDEODRIVER=offscreen\n", ow, oh);
+    }
+    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, px, PLAT_SCREEN_W * 4) == 0)
+        stbi_write_png(shot_path, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, px, PLAT_SCREEN_W * 4);
+    else
+        fprintf(stderr, "RGSS_SHOT: %s\n", SDL_GetError());
+    running = 0;
+}
+
 void plat_end_frame(void) {
+    if (shot_path && ++frame_no == shot_frame) save_shot();
     SDL_RenderPresent(renderer);
 
     // Hold a steady 60 fps regardless of the monitor's refresh rate.

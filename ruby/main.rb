@@ -1,7 +1,15 @@
-# Engine test scene (temporary, until we run real game scripts): windows,
-# text, viewports, plus the sprite features from before.
+# Entry point: boots the game in the current folder if there is one,
+# otherwise shows the engine test scene.
+#
+# Test scene (until real games run fully): windows, text, viewports, plus
+# the sprite features from before.
 #   up/down: move cursor   ○: open/close the side window   ✕: fade out/in
 #   L/R: scroll the viewport's backdrop
+
+if File.exist?("Data/Scripts.rvdata2")
+  __rgss_boot
+  return
+end
 
 puts "rgss-psp test scene, mruby #{MRUBY_VERSION}"
 puts "font found: #{Font.exist?("DejaVu Sans")}"

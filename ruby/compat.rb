@@ -17,3 +17,37 @@ class Range
     end
   end
 end
+
+class Module
+  unless method_defined?(:public_method_defined?)
+    def public_method_defined?(name)
+      public_instance_methods(true).include?(name.to_sym)
+    end
+  end
+
+  unless method_defined?(:private_method_defined?)
+    def private_method_defined?(name)
+      private_instance_methods(true).include?(name.to_sym)
+    end
+  end
+
+  unless method_defined?(:protected_method_defined?)
+    def protected_method_defined?(name)
+      respond_to?(:protected_instance_methods) && protected_instance_methods(true).include?(name.to_sym)
+    end
+  end
+
+  unless method_defined?(:private_class_method)
+    def private_class_method(*names)
+      singleton_class.send(:private, *names.flatten)
+      nil
+    end
+  end
+
+  unless method_defined?(:public_class_method)
+    def public_class_method(*names)
+      singleton_class.send(:public, *names.flatten)
+      nil
+    end
+  end
+end

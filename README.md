@@ -4,10 +4,9 @@ An RGSS3 (RPG Maker VX Ace) runtime for the Sony PSP, built on
 [mruby](https://github.com/mruby/mruby) and the PSP's GU graphics library.
 The first target game is **Black Souls**.
 
-> **Status: early groundwork.** Core RGSS classes work (`Bitmap` incl. text,
-> `Font`, `Sprite`, `Viewport`, `Window`, `Rect`, `Color`, `Tone`, `Graphics`,
-> `Input`), shown by a test scene.
-> It does not run any game yet.
+> **Status: boots to the title screen.** A real VX Ace game's scripts load and
+> run up to its title screen on the desktop build. Maps, audio and more are
+> still missing.
 
 ## No game files here
 
@@ -42,9 +41,13 @@ This produces:
 
 `./build.sh psp` or `./build.sh desktop` builds just one.
 
-Developer option: put a `rgss_dev.rb` in the game folder (or, on desktop,
-set `RGSS_RUN=/path/to/script.rb`) to run that script instead of the
-built-in one.
+Running a game: put the engine next to a VX Ace game's files (loose
+`Data/`, `Graphics/`, `Fonts/`, ...); on desktop you can also pass the game
+folder as an argument. Without a game it shows a test scene.
+
+Developer options: a `rgss_dev.rb` in the game folder (or, on desktop,
+`RGSS_RUN=/path/to/script.rb`) runs that script instead. `tools/shot.py`
+renders off-screen and saves a frame as PNG.
 
 ## Layout
 
@@ -65,7 +68,7 @@ built-in one.
 
 1. ~~Toolchain + mruby on PSP~~, ~~desktop build~~
 2. RGSS3 classes: ~~`Bitmap`~~, ~~`Sprite`~~ (basic), ~~`Viewport`~~, ~~`Window`~~, ~~text~~, `Tilemap`, `Plane`, `Table`
-3. ~~`Input`~~, `Audio`, ~~`Graphics`~~ (basic), ~~`Marshal`~~, ~~`Table`~~, ~~`File`/`Dir` (minimal)~~, `RPG::*` classes
+3. ~~`Input`~~, `Audio`, ~~`Graphics`~~ (basic), ~~`Marshal`~~, ~~`Table`~~, ~~`File`/`Dir` (minimal)~~, ~~`RPG::*` classes~~, ~~script loading~~
 4. PC converter (assets downsized/re-encoded for PSP memory)
 5. Fitting a 544×416 game on a 480×272 screen
 6. Black Souls title screen → gameplay

@@ -16,6 +16,9 @@ set(RUBY_SETUP
   ${CMAKE_SOURCE_DIR}/ruby/compat.rb
   ${CMAKE_SOURCE_DIR}/ruby/font.rb
   ${CMAKE_SOURCE_DIR}/ruby/file.rb
+  ${CMAKE_SOURCE_DIR}/ruby/rpg.rb
+  ${CMAKE_SOURCE_DIR}/ruby/audio.rb
+  ${CMAKE_SOURCE_DIR}/ruby/boot.rb
 )
 add_custom_command(
   OUTPUT ${CMAKE_BINARY_DIR}/setup_rb.c
@@ -35,6 +38,7 @@ set(CORE_SOURCES
   src/rgss/table.c
   src/rgss/marshal.c
   src/rgss/fs.c
+  src/rgss/script.c
   src/rgss/bitmap.c
   src/rgss/text.c
   src/rgss/drawable.c
@@ -62,12 +66,14 @@ else()
   set(MRUBY_TARGET desktop)
   find_package(SDL2 REQUIRED)
   find_package(Freetype REQUIRED)
+  find_package(ZLIB REQUIRED)
   add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
-  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype)
+  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB)
 endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)
-target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET)
+# Must match ENGINE_DEFINES in build_config/psp.rb where they affect headers.
+target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING)
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
 

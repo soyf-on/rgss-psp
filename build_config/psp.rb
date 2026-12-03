@@ -25,9 +25,10 @@ MRuby::Build.new do |conf|
   conf.gem core: "mruby-bigint"
 end
 
-# MRI-like limits for the game runtime: mruby caps arrays at 131072 elements
-# by default; real Ruby (which games are written for) has no cap.
-ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0]
+# MRI-like behaviour for the game runtime: no array/string length caps (real
+# Ruby has none) and UTF-8 aware strings (length, slicing, each_char count
+# characters, not bytes; games process text character by character).
+ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_UTF8_STRING]
 
 MRuby::Build.new("desktop") do |conf|
   toolchain :gcc
