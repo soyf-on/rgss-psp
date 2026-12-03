@@ -728,6 +728,7 @@ static mrb_value k_load_data(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
     char real[512];
+    plat_trace_line("load_data %s", path);
     const char *found = rgss_find_path(path, real, sizeof real);
     FILE *f = found ? fopen(found, "rb") : NULL;
     if (!f) {

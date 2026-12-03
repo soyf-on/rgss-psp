@@ -5,6 +5,15 @@
 # Spriteset_Map structure.
 
 def __rgss_install_psp_layout
+  if defined?(Scene_Base) # trace mode: log scene changes
+    Scene_Base.class_eval do
+      alias_method :__psp_trace_start, :start
+      def start
+        Graphics.__trace("scene #{self.class} (map #{$game_map ? $game_map.map_id : '-'})")
+        __psp_trace_start
+      end
+    end
+  end
   # Report how long data loading took, once, on the first frame.
   Graphics.singleton_class.class_eval do
     alias_method :__psp_boot_update, :update
@@ -77,6 +86,13 @@ def __rgss_install_message_layout
     alias_method :__psp_new_line_x, :new_line_x
     def new_line_x
       __rgss_blank_face?($game_message.face_name) ? 0 : __psp_new_line_x
+    end
+
+    # The dimmed-background style is a separate sprite: keep it with the box.
+    alias_method :__psp_create_back_sprite, :create_back_sprite
+    def create_back_sprite
+      __psp_create_back_sprite
+      @back_sprite.__message_layer = true if @back_sprite
     end
 
     alias_method :__psp_update_placement, :update_placement

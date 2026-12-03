@@ -94,6 +94,7 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
 }
 
 static void render_frame(mrb_state *mrb) {
+    if (plat_trace && frame_count % 30 == 0) plat_trace_line("frame %d", frame_count);
     render_frame_with(mrb, 0);
     if (frame_count % 60 == 0) rgss_free_memory(mrb, 0); // once a second: stay under budget
 }
@@ -177,6 +178,14 @@ static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
     return bmp;
 }
 
+// Graphics.__trace(str): a trace-mode log line (see plat_trace_line).
+static mrb_value gfx_trace(mrb_state *mrb, mrb_value self) {
+    char *str;
+    mrb_get_args(mrb, "z", &str);
+    plat_trace_line("%s", str);
+    return mrb_nil_value();
+}
+
 // Graphics.__message_position(pos): 0 top, 1 middle, 2 bottom.
 static mrb_value gfx_message_position(mrb_state *mrb, mrb_value self) {
     mrb_int p;
@@ -256,6 +265,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "play_movie", gfx_play_movie, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "__camera", gfx_camera, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, m, "__message_position", gfx_message_position, MRB_ARGS_REQ(1));
+    mrb_define_module_function(mrb, m, "__trace", gfx_trace, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));

@@ -13,6 +13,7 @@
 #include <pspctrl.h>
 #include <psppower.h>
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,6 +23,7 @@
 PSP_MODULE_INFO("RGSS PSP", PSP_MODULE_USER, 0, 1);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024); // give the heap all free RAM except 1 MB
+PSP_MAIN_THREAD_STACK_SIZE_KB(1024); // C recursion (scripts calling C calling scripts...)
 
 #define BUF_W 512 // the PSP framebuffer is 512 pixels wide in memory
 
@@ -108,6 +110,19 @@ void plat_log_commit(void) {
     stderr = stdout;
 }
 
+int plat_trace;
+
+void plat_trace_line(const char *fmt, ...) {
+    if (!plat_trace) return;
+    va_list ap;
+    va_start(ap, fmt);
+    printf("[trace] ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    plat_log_commit();
+}
+
 void plat_report_memory(void) {
     struct mallinfo mi = mallinfo();
     printf("[memory] heap used %d KB, free in heap %d KB, kernel max free block %d KB\n",
@@ -148,6 +163,12 @@ int plat_init(void) {
     sceGuDisplay(GU_TRUE);
     draw_buf = fbp0;
     disp_buf = fbp1;
+
+    FILE *tf = fopen("rgss_trace.txt", "r");
+    if (tf) {
+        plat_trace = 1;
+        fclose(tf);
+    }
 
     FILE *f = fopen("rgss_shot.txt", "r");
     if (f) {

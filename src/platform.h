@@ -60,6 +60,11 @@ extern volatile int plat_waiting;
 
 // Prints memory use to the log (for crash reports).
 void plat_report_memory(void);
+// Trace mode (a file rgss_trace.txt in the game folder): every file load and
+// scene change is logged and saved immediately, to find hard crashes.
+extern int plat_trace;
+void plat_trace_line(const char *fmt, ...);
+
 // Makes sure everything logged so far is really saved (on the PSP a file's
 // size is only updated on close, so an unclosed log loses its end).
 void plat_log_commit(void);

@@ -87,6 +87,16 @@ static unsigned char *read_file(const char *path, size_t *len) {
 // are all fully opaque or fully transparent are stored 16-bit (half the
 // memory); if a semi-transparent pixel turns up, it starts over at 32-bit.
 // Returns 0 ok, 1 not a PNG/broken, 2 out of memory.
+// libpng errors jump back into load_png; the message is kept for the log.
+static char png_err_msg[160];
+
+static void png_err(png_structp png, png_const_charp msg) {
+    snprintf(png_err_msg, sizeof png_err_msg, "%s", msg);
+    png_longjmp(png, 1);
+}
+
+static void png_warn(png_structp png, png_const_charp msg) { (void)png; (void)msg; }
+
 static int load_png(const char *path, Bitmap *b, int allow16) {
     FILE *f = fopen(path, "rb");
     if (!f) return 1;
@@ -95,7 +105,7 @@ static int load_png(const char *path, Bitmap *b, int allow16) {
         fclose(f);
         return 1;
     }
-    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, png_err, png_warn);
     png_infop info = png ? png_create_info_struct(png) : NULL;
     if (!info) {
         if (png) png_destroy_read_struct(&png, NULL, NULL);
@@ -114,6 +124,16 @@ static int load_png(const char *path, Bitmap *b, int allow16) {
     }
     png_init_io(png, f);
     png_set_sig_bytes(png, 8);
+    // Be as lenient as Windows: problems libpng calls "benign" (e.g. a known
+    // bad sRGB colour profile) are warnings, and colour profiles are ignored
+    // (RGSS ignores them too). Some libpng builds treat these as errors.
+    png_set_benign_errors(png, 1);
+#ifdef PNG_SET_OPTION_SUPPORTED
+    png_set_option(png, PNG_SKIP_sRGB_CHECK_PROFILE, PNG_OPTION_ON);
+#endif
+    static const png_byte ignore_chunks[] = { 'i', 'C', 'C', 'P', 0, 's', 'R', 'G', 'B', 0, 'c', 'H', 'R', 'M', 0,
+                                              'g', 'A', 'M', 'A', 0 };
+    png_set_keep_unknown_chunks(png, PNG_HANDLE_CHUNK_NEVER, ignore_chunks, 4);
     png_read_info(png, info);
     png_uint_32 w = png_get_image_width(png, info), h = png_get_image_height(png, info);
     int type = png_get_color_type(png, info), depth = png_get_bit_depth(png, info);
@@ -243,8 +263,13 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
     lower[n] = '\0';
     int allow16 = !strstr(lower, "titles") && !strstr(lower, "parallaxes") && !strstr(lower, "pictures") &&
                   !strstr(lower, "battlebacks");
+    plat_trace_line("load image %s", real);
     int r = load_png(real, b, allow16);
-    if (r == 1) r = load_other(real, b);
+    if (r == 1) {
+        printf("[file] libpng couldn't read %s: %s\n", real, png_err_msg);
+        r = load_other(real, b);
+    }
+    plat_trace_line("  -> %d (%dx%d %s)", r, b->width, b->height, b->tex && plat_tex_is16(b->tex) ? "16-bit" : "32-bit");
     if (r == 2) { // out of memory: free unused cached images and try once more
         printf("[memory] out of memory loading %s, freeing cache\n", path);
         rgss_free_memory(mrb, 1);

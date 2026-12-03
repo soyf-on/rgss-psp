@@ -14,6 +14,7 @@
 #include "platform.h"
 
 #include <SDL2/SDL.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -36,6 +37,19 @@ unsigned long plat_wait_us; // time waiting for the display (stats)
 volatile int plat_waiting;
 
 void plat_report_memory(void) {}
+
+int plat_trace;
+
+void plat_trace_line(const char *fmt, ...) {
+    if (!plat_trace) return;
+    va_list ap;
+    va_start(ap, fmt);
+    printf("[trace] ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    fflush(stdout);
+}
 void plat_log_commit(void) { fflush(stdout); }
 
 unsigned long plat_time_us(void) {
