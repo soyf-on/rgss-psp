@@ -18,6 +18,7 @@ static unsigned frames_total; // never reset by scripts
 //   wait = waiting for the GPU to finish the previous frame / for vsync.
 static unsigned long t_frame_end, sum_script, sum_draw, sum_end, max_total;
 static unsigned stat_frames, stat_slow;
+static int skip_total; // frames not drawn (frame skipping, below)
 
 static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned long t_end) {
     unsigned long script = t_frame_end ? t_start - t_frame_end : 0;
@@ -33,10 +34,12 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
     t_frame_end = t_end;
     if (++stat_frames == 300) {
         printf("[perf] per frame: script %.1f ms, draw %.1f ms, wait %.1f ms | worst %.1f ms, %u/300 slow"
-               " | draws %u, glyphs %u new/%u cached, window rebuilds %u\n",
+               " | draws %u, glyphs %u new/%u cached, window rebuilds %u, skipped %d\n",
                sum_script / 300 / 1000.0, sum_draw / 300 / 1000.0, sum_end / 300 / 1000.0,
                max_total / 1000.0, stat_slow, plat_draw_count / 300,
-               rgss_perf.glyph_renders / 300, rgss_perf.glyph_hits / 300, rgss_perf.window_rebuilds / 300);
+               rgss_perf.glyph_renders / 300, rgss_perf.glyph_hits / 300, rgss_perf.window_rebuilds / 300,
+               skip_total);
+        skip_total = 0;
         plat_report_memory();
         plat_log_commit();
         sum_script = sum_draw = sum_end = max_total = 0;
@@ -73,9 +76,37 @@ static void draw_frozen(int alpha) {
 
 // One frame: the scene (unless frozen), the frozen image on top with
 // frozen_alpha (0 = none), then brightness. Waits for the next 1/60 s.
+// Frame skipping: when the game falls more than a frame behind real time,
+// the next frames (at most MAX_SKIP in a row) aren't drawn, so the game's
+// own speed stays closer to normal on slow scenes.
+#define FRAME_US 16683
+#define MAX_SKIP 2
+static unsigned long next_due; // when the next frame should be shown
+static int skipped;
+
+static int skip_this_frame(void) {
+    unsigned long now = plat_time_us();
+    if (!next_due || now > next_due + 6 * FRAME_US) next_due = now; // too far behind: start over
+    next_due += FRAME_US;
+    if (now > next_due && skipped < MAX_SKIP) {
+        skipped++;
+        skip_total++;
+        return 1;
+    }
+    skipped = 0;
+    return 0;
+}
+
 static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     unsigned long t_start = plat_time_us();
     plat_poll();
+    if (skip_this_frame()) {
+        perf_frame(t_start, t_start, plat_time_us());
+        frame_count++;
+        frames_total++;
+        if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
+        return;
+    }
     plat_begin_frame(0xFF000000);
     if (frozen) {
         draw_frozen(255);
