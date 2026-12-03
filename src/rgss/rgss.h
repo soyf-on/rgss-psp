@@ -27,6 +27,21 @@ RRect *rgss_get_rect(mrb_state *mrb, mrb_value v);
 RColor *rgss_get_color(mrb_state *mrb, mrb_value v);
 RTone *rgss_get_tone(mrb_state *mrb, mrb_value v);
 
+// --- Table ---------------------------------------------------------------
+
+typedef struct {
+    int dim, xsize, ysize, zsize;
+    int16_t *data;
+} RTable;
+
+// Unwraps a Table (raises if `v` is something else; nil allowed if allow_nil).
+RTable *rgss_get_table(mrb_state *mrb, mrb_value v, int allow_nil);
+
+static inline int rtable_get(const RTable *t, int x, int y, int z) {
+    if (x < 0 || y < 0 || z < 0 || x >= t->xsize || y >= t->ysize || z >= t->zsize) return 0;
+    return t->data[((long)z * t->ysize + y) * t->xsize + x];
+}
+
 // --- Bitmap --------------------------------------------------------------
 
 typedef struct {
@@ -72,6 +87,8 @@ void rgss_clip_pop(void);
 
 // Unwraps a Viewport argument (nil allowed). Raises if it's something else.
 Viewport *rgss_get_viewport(mrb_state *mrb, mrb_value v);
+// The area a drawable covers: its viewport's rect, or the whole screen.
+void rgss_viewport_area(Viewport *vp, RRect *out);
 
 // --- Misc ----------------------------------------------------------------
 
@@ -118,6 +135,8 @@ void rgss_init_bitmap(mrb_state *mrb);
 void rgss_init_sprite(mrb_state *mrb);
 void rgss_init_viewport(mrb_state *mrb);
 void rgss_init_window(mrb_state *mrb);
+void rgss_init_plane(mrb_state *mrb);
+void rgss_init_tilemap(mrb_state *mrb);
 void rgss_init_text(mrb_state *mrb);
 void rgss_init_graphics(mrb_state *mrb);
 void rgss_init_input(mrb_state *mrb);

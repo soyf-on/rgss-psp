@@ -285,3 +285,41 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     sceGuDisable(GU_TEXTURE_2D);
     set_blend(PLAT_BLEND_NORMAL);
 }
+
+void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
+    if (n <= 0 || alpha == 0) return;
+    if (t->w > 512 || t->h > 512) { // too big to bind as one texture: fall back
+        for (int i = 0; i < n; i++) {
+            PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx, q[i].dy, q[i].w, q[i].h, alpha, blend, 0 };
+            plat_draw_tex(t, &d);
+        }
+        return;
+    }
+    if (t->dirty) {
+        sceKernelDcacheWritebackRange(t->px, t->stride * t->h * 4);
+        sceGuTexFlush();
+        t->dirty = 0;
+    }
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexImage(0, 512, 512, t->stride, t->px);
+    sceGuColor(((unsigned)alpha << 24) | 0xFFFFFF);
+    set_blend(blend);
+    // One GU_SPRITES draw per chunk of quads (2 vertices each).
+    const int chunk = 256;
+    for (int base = 0; base < n; base += chunk) {
+        int m = n - base < chunk ? n - base : chunk;
+        TexVertex *v = sceGuGetMemory(2 * m * sizeof(TexVertex));
+        for (int i = 0; i < m; i++) {
+            const PlatQuad *p = &q[base + i];
+            v[2 * i] = (TexVertex){ p->sx, p->sy, p->dx, p->dy, 0 };
+            v[2 * i + 1] = (TexVertex){ p->sx + p->w, p->sy + p->h, p->dx + p->w, p->dy + p->h, 0 };
+        }
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2 * m, 0, v);
+    }
+    sceGuDisable(GU_TEXTURE_2D);
+    set_blend(PLAT_BLEND_NORMAL);
+}

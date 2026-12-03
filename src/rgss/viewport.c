@@ -39,6 +39,11 @@ Viewport *rgss_get_viewport(mrb_state *mrb, mrb_value v) {
     return vp;
 }
 
+void rgss_viewport_area(Viewport *vp, RRect *out) {
+    if (vp) *out = *vp->rect;
+    else *out = (RRect){ 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
+}
+
 static void viewport_draw(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     Viewport *v = (Viewport *)d;
     if (!v->visible || v->rect->width <= 0 || v->rect->height <= 0) return;

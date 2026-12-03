@@ -45,6 +45,8 @@ set(CORE_SOURCES
   src/rgss/viewport.c
   src/rgss/sprite.c
   src/rgss/window.c
+  src/rgss/plane.c
+  src/rgss/tilemap.c
   src/rgss/graphics.c
   src/rgss/input.c
   ${CMAKE_BINARY_DIR}/setup_rb.c

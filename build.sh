@@ -9,6 +9,15 @@ export PATH="$PSPDEV/bin:$PATH"
 cd "$(dirname "$0")"
 target="${1:-all}"
 
+# Our fixes to mruby (patches/*.patch), applied once to the submodule.
+for p in patches/*.patch; do
+  if git -C vendor/mruby apply --check "../../$p" 2>/dev/null; then
+    echo "== applying $p"
+    git -C vendor/mruby apply "../../$p"
+    rm -f build/mruby/.built
+  fi
+done
+
 stamp=build/mruby/.built
 if [ ! -f "$stamp" ] || [ build_config/psp.rb -nt "$stamp" ]; then
   echo "== building mruby"

@@ -6,6 +6,7 @@
 #include "rgss.h"
 
 #include <mruby/class.h>
+#include <stdio.h>
 
 static int frame_count;
 static int frame_rate = 60;
@@ -140,6 +141,15 @@ static mrb_value gfx_set_brightness(mrb_state *mrb, mrb_value self) {
     return mrb_fixnum_value(v);
 }
 
+// play_movie(filename): videos aren't supported (TODO). Must exist anyway:
+// scripts detect RGSS3 (vs. RGSS2) by checking `defined? Graphics.play_movie`.
+static mrb_value gfx_play_movie(mrb_state *mrb, mrb_value self) {
+    char *name;
+    mrb_get_args(mrb, "z", &name);
+    printf("Graphics.play_movie(%s): movies aren't supported, skipped\n", name);
+    return mrb_nil_value();
+}
+
 // TODO: decide how the 544x416 game screen maps onto the PSP's 480x272.
 static mrb_value gfx_width(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(PLAT_SCREEN_W); }
 static mrb_value gfx_height(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(PLAT_SCREEN_H); }
@@ -154,6 +164,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "freeze", gfx_freeze, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "transition", gfx_transition, MRB_ARGS_OPT(3));
     mrb_define_module_function(mrb, m, "snap_to_bitmap", gfx_snap_to_bitmap, MRB_ARGS_NONE());
+    mrb_define_module_function(mrb, m, "play_movie", gfx_play_movie, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));

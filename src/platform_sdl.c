@@ -4,6 +4,7 @@
 //
 // Developer options (environment variables):
 //   RGSS_SHOT=out.png [RGSS_SHOT_FRAME=n]  save frame n (default 120) and quit
+//   RGSS_SHOT=out%d.png RGSS_SHOT_FRAME=a,b,c  save several frames, quit after the last
 //   With SDL_VIDEODRIVER=offscreen nothing appears on screen.
 //
 // Keys: arrows = d-pad, Z = circle (confirm), X = cross (cancel), A = square, S = triangle,
@@ -25,7 +26,8 @@ static Uint64 next_frame;
 static SDL_Texture *screen; // render target: the virtual PSP screen
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
-static long shot_frame, frame_no;
+static long shot_frames[64], frame_no;
+static int nshots;
 
 struct PlatTexture {
     int w, h, stride;
@@ -65,7 +67,12 @@ int plat_init(void) {
                                            SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
     next_frame = SDL_GetPerformanceCounter();
     shot_path = getenv("RGSS_SHOT");
-    shot_frame = getenv("RGSS_SHOT_FRAME") ? atol(getenv("RGSS_SHOT_FRAME")) : 120;
+    const char *fr = getenv("RGSS_SHOT_FRAME");
+    if (!fr) fr = "120";
+    while (*fr && nshots < 64) {
+        shot_frames[nshots++] = strtol(fr, (char **)&fr, 10);
+        while (*fr == ',' || *fr == ' ') fr++;
+    }
     return 0;
 }
 
@@ -128,9 +135,15 @@ void plat_end_frame(void) {
     // Keep a copy of every frame for plat_snapshot (cheap at 480x272).
     read_screen(last_frame, PLAT_SCREEN_W);
     last_frame_valid = 1;
-    if (shot_path && ++frame_no == shot_frame) {
-        stbi_write_png(shot_path, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, last_frame, PLAT_SCREEN_W * 4);
-        running = 0;
+    if (shot_path) {
+        frame_no++;
+        for (int i = 0; i < nshots; i++) {
+            if (shot_frames[i] != frame_no) continue;
+            char name[512];
+            snprintf(name, sizeof name, shot_path, (int)frame_no); // path may contain %d
+            stbi_write_png(name, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, last_frame, PLAT_SCREEN_W * 4);
+            if (i == nshots - 1) running = 0;
+        }
     }
 
     // Show the screen texture in the window, scaled by the largest whole number.
@@ -220,4 +233,11 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     SDL_FRect dst = { d->dx, d->dy, d->dw, d->dh };
     SDL_RenderCopyExF(renderer, t->tex, &src, &dst, 0, NULL,
                       d->mirror ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+}
+
+void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
+    for (int i = 0; i < n; i++) {
+        PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx, q[i].dy, q[i].w, q[i].h, alpha, blend, 0 };
+        plat_draw_tex(t, &d);
+    }
 }

@@ -28,6 +28,8 @@ void rgss_init(mrb_state *mrb) {
     rgss_init_sprite(mrb);
     rgss_init_viewport(mrb);
     rgss_init_window(mrb);
+    rgss_init_plane(mrb);
+    rgss_init_tilemap(mrb);
     rgss_init_graphics(mrb);
     rgss_init_input(mrb);
 }

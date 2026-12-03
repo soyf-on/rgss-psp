@@ -7,10 +7,7 @@
 #include <mruby/string.h>
 #include <string.h>
 
-typedef struct {
-    int dim, xsize, ysize, zsize;
-    int16_t *data;
-} Table;
+typedef RTable Table; // see rgss.h
 
 static void table_free(mrb_state *mrb, void *p) {
     Table *t = p;
@@ -25,6 +22,11 @@ static Table *get_table(mrb_state *mrb, mrb_value self) {
     Table *t = mrb_data_get_ptr(mrb, self, &table_type);
     if (!t) mrb_raise(mrb, E_TYPE_ERROR, "uninitialized Table");
     return t;
+}
+
+RTable *rgss_get_table(mrb_state *mrb, mrb_value v, int allow_nil) {
+    if (allow_nil && mrb_nil_p(v)) return NULL;
+    return get_table(mrb, v);
 }
 
 // Resizes, keeping values that are still inside the new bounds.

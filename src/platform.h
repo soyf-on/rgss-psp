@@ -76,4 +76,9 @@ typedef struct {
 
 void plat_draw_tex(PlatTexture *t, const PlatDraw *d);
 
+// Many unscaled, unmirrored copies from one texture with the same alpha and
+// blend mode (tilemaps). Faster than separate plat_draw_tex calls.
+typedef struct { short sx, sy, w, h, dx, dy; } PlatQuad;
+void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend);
+
 #endif
