@@ -1,5 +1,5 @@
 # mruby build config. Three builds:
-#   host    - gives us `mrbc` to precompile Ruby on the PC
+#   host    - gives us `mrbc` to precompile Ruby on the PC (32-bit ints)
 #   desktop - libmruby for the SDL2 desktop build (same gems as the PSP)
 #   psp     - libmruby cross-compiled for the PSP
 # The PSP part is based on vendor/mruby/build_config/playstationportable.rb.
@@ -13,12 +13,16 @@ ENGINE_GEMS = %w[
   mruby-fiber mruby-enumerator mruby-enum-lazy mruby-toplevel-ext
   mruby-kernel-ext mruby-class-ext mruby-compiler mruby-binding mruby-catch
   mruby-enum-chain mruby-error mruby-exit mruby-proc-binding
-  mruby-regexp mruby-eval mruby-method mruby-set
+  mruby-regexp mruby-eval mruby-method mruby-set mruby-bigint
 ]
 
+# mrbc uses 32-bit integers like the PSP, so integer constants that don't fit
+# are written as bigints, which every build (PSP and desktop) can load.
 MRuby::Build.new do |conf|
   toolchain :gcc
-  conf.gembox "default"
+  conf.defines << "MRB_INT32"
+  conf.gem core: "mruby-bin-mrbc"
+  conf.gem core: "mruby-bigint"
 end
 
 MRuby::Build.new("desktop") do |conf|

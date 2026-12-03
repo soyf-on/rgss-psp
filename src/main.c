@@ -20,11 +20,19 @@ static mrb_value kernel_log_write(mrb_state *mrb, mrb_value self) {
     return mrb_true_value();
 }
 
+// Reads a 32-bit colour/bitmask. Values >= 2**31 don't fit a PSP Integer and
+// arrive as bigints, so go through a double (exact for 32-bit values).
+static unsigned get_u32(mrb_state *mrb, mrb_value v) {
+    if (mrb_integer_p(v)) return (unsigned)mrb_integer(v);
+    return (unsigned)(uint64_t)mrb_as_float(mrb, v);
+}
+
 // PSP.fill_rect(x, y, w, h, argb)
 static mrb_value psp_fill_rect(mrb_state *mrb, mrb_value self) {
-    mrb_int x, y, w, h, c;
-    mrb_get_args(mrb, "iiiii", &x, &y, &w, &h, &c);
-    plat_fill_rect(x, y, w, h, (unsigned)c);
+    mrb_int x, y, w, h;
+    mrb_value c;
+    mrb_get_args(mrb, "iiiio", &x, &y, &w, &h, &c);
+    plat_fill_rect(x, y, w, h, get_u32(mrb, c));
     return mrb_nil_value();
 }
 

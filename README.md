@@ -48,7 +48,7 @@ This produces:
 | `src/platform_psp.c` / `platform_sdl.c` | PSP (GU) and desktop (SDL2) implementations |
 | `src/main.c` | Engine core: mruby setup, bindings, main loop |
 | `ruby/` | Ruby side, precompiled to bytecode at build time |
-| `tools/` | Dev helpers |
+| `tools/` | Dev helpers (`shot.py` screenshots the desktop build, `ppsspp.sh` runs the EBOOT in PPSSPP and prints its log) |
 | `build_config/psp.rb` | mruby cross-build config |
 | `vendor/mruby` | mruby (submodule) |
 
