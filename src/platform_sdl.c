@@ -7,12 +7,21 @@
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
 static Uint64 next_frame;
+static SDL_BlendMode blend_add, blend_sub;
+
+struct PlatTexture {
+    int w, h, stride;
+    uint32_t *px;
+    SDL_Texture *tex;
+    int dirty;
+};
 
 int plat_init(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
@@ -33,6 +42,12 @@ int plat_init(void) {
     SDL_RenderSetLogicalSize(renderer, PLAT_SCREEN_W, PLAT_SCREEN_H);
     SDL_RenderSetIntegerScale(renderer, SDL_TRUE);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    blend_add = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
+                                           SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
+                                           SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
+    blend_sub = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
+                                           SDL_BLENDOPERATION_REV_SUBTRACT, SDL_BLENDFACTOR_ZERO,
+                                           SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
     next_frame = SDL_GetPerformanceCounter();
     return 0;
 }
@@ -90,4 +105,64 @@ void plat_fill_rect(int x, int y, int w, int h, unsigned c) {
     SDL_SetRenderDrawColor(renderer, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, c >> 24);
     SDL_Rect r = { x, y, w, h };
     SDL_RenderFillRect(renderer, &r);
+}
+
+void plat_clip(int x, int y, int w, int h) {
+    SDL_Rect r = { x, y, w < 0 ? 0 : w, h < 0 ? 0 : h };
+    SDL_RenderSetClipRect(renderer, &r);
+}
+
+void plat_clip_reset(void) {
+    SDL_RenderSetClipRect(renderer, NULL);
+}
+
+PlatTexture *plat_tex_create(int w, int h) {
+    PlatTexture *t = malloc(sizeof *t);
+    if (!t) return NULL;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    t->w = w;
+    t->h = h;
+    t->stride = (w + 15) & ~15; // same layout as the PSP build
+    t->px = calloc((size_t)t->stride * h, 4);
+    // ABGR8888 = bytes R,G,B,A in memory, matching platform.h.
+    t->tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (!t->px || !t->tex) {
+        if (t->tex) SDL_DestroyTexture(t->tex);
+        free(t->px);
+        free(t);
+        return NULL;
+    }
+    t->dirty = 1;
+    return t;
+}
+
+void plat_tex_destroy(PlatTexture *t) {
+    if (!t) return;
+    SDL_DestroyTexture(t->tex);
+    free(t->px);
+    free(t);
+}
+
+uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
+    if (stride) *stride = t->stride;
+    return t->px;
+}
+
+void plat_tex_dirty(PlatTexture *t) { t->dirty = 1; }
+
+void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
+    if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
+    if (t->dirty) {
+        SDL_UpdateTexture(t->tex, NULL, t->px, t->stride * 4);
+        t->dirty = 0;
+    }
+    SDL_SetTextureAlphaMod(t->tex, d->alpha);
+    SDL_SetTextureBlendMode(t->tex, d->blend == PLAT_BLEND_ADD ? blend_add
+                                  : d->blend == PLAT_BLEND_SUB ? blend_sub
+                                  : SDL_BLENDMODE_BLEND);
+    SDL_Rect src = { d->sx, d->sy, d->sw, d->sh };
+    SDL_FRect dst = { d->dx, d->dy, d->dw, d->dh };
+    SDL_RenderCopyExF(renderer, t->tex, &src, &dst, 0, NULL,
+                      d->mirror ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 }

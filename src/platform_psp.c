@@ -5,6 +5,8 @@
 #include <pspdisplay.h>
 #include <pspgu.h>
 #include <pspctrl.h>
+#include <malloc.h>
+#include <string.h>
 
 PSP_MODULE_INFO("RGSS PSP", PSP_MODULE_USER, 0, 1);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -17,6 +19,13 @@ static volatile int running = 1;
 static unsigned buttons;
 
 typedef struct { unsigned int color; short x, y, z; } ColorVertex;
+typedef struct { float u, v; float x, y, z; } TexVertex;
+
+struct PlatTexture {
+    int w, h, stride;
+    uint32_t *px;
+    int dirty;
+};
 
 static int exit_callback(int arg1, int arg2, void *common) {
     running = 0;
@@ -110,4 +119,121 @@ void plat_fill_rect(int x, int y, int w, int h, unsigned argb) {
     v[0] = (ColorVertex){ col, x, y, 0 };
     v[1] = (ColorVertex){ col, x + w, y + h, 0 };
     sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
+}
+
+void plat_clip(int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > PLAT_SCREEN_W) w = PLAT_SCREEN_W - x;
+    if (y + h > PLAT_SCREEN_H) h = PLAT_SCREEN_H - y;
+    if (w <= 0 || h <= 0) { x = y = 0; w = h = 0; }
+    sceGuScissor(x, y, w, h);
+}
+
+void plat_clip_reset(void) {
+    sceGuScissor(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H);
+}
+
+PlatTexture *plat_tex_create(int w, int h) {
+    PlatTexture *t = malloc(sizeof *t);
+    if (!t) return NULL;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    t->w = w;
+    t->h = h;
+    t->stride = (w + 15) & ~15; // GU buffer widths must be a multiple of a few pixels
+    size_t size = (size_t)t->stride * h * 4;
+    t->px = memalign(16, size);
+    if (!t->px) {
+        free(t);
+        return NULL;
+    }
+    memset(t->px, 0, size);
+    t->dirty = 1;
+    return t;
+}
+
+void plat_tex_destroy(PlatTexture *t) {
+    if (!t) return;
+    // The GPU may still be reading it from this frame's list.
+    sceGuSync(0, 0);
+    free(t->px);
+    free(t);
+}
+
+uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
+    if (stride) *stride = t->stride;
+    return t->px;
+}
+
+void plat_tex_dirty(PlatTexture *t) { t->dirty = 1; }
+
+static void set_blend(int blend) {
+    switch (blend) {
+    case PLAT_BLEND_ADD: // dst + src*a
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xFFFFFFFF);
+        break;
+    case PLAT_BLEND_SUB: // dst - src*a
+        sceGuBlendFunc(GU_REVERSE_SUBTRACT, GU_SRC_ALPHA, GU_FIX, 0, 0xFFFFFFFF);
+        break;
+    default:
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    }
+}
+
+// The GU can only sample textures up to 512x512, and is fastest with narrow
+// draws, so the source is drawn in slices of at most 64x512 pixels. Each slice
+// points the GU at the slice's own corner of the pixel buffer.
+#define SLICE_W 64
+#define SLICE_H 512
+
+void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
+    if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
+    if (t->dirty) {
+        // Pixels were written through the CPU cache; push them to RAM where the GPU reads.
+        sceKernelDcacheWritebackRange(t->px, t->stride * t->h * 4);
+        sceGuTexFlush();
+        t->dirty = 0;
+    }
+
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuColor(((unsigned)d->alpha << 24) | 0xFFFFFF);
+    set_blend(d->blend);
+
+    float scale_x = d->dw / d->sw, scale_y = d->dh / d->sh;
+    for (int y0 = 0; y0 < d->sh; y0 += SLICE_H) {
+        int sh = d->sh - y0 < SLICE_H ? d->sh - y0 : SLICE_H;
+        float dy0 = d->dy + y0 * scale_y, dy1 = dy0 + sh * scale_y;
+        for (int x0 = 0; x0 < d->sw; x0 += SLICE_W) {
+            int sw = d->sw - x0 < SLICE_W ? d->sw - x0 : SLICE_W;
+            int tx = d->sx + x0, ty = d->sy + y0;
+            int bx = tx & ~3; // texture addresses must be 16-byte aligned
+            sceGuTexImage(0, 128, SLICE_H, t->stride, t->px + ty * t->stride + bx);
+
+            float u0 = (float)(tx - bx), u1 = u0 + sw;
+            float dx0, dx1;
+            if (!d->mirror) {
+                dx0 = d->dx + x0 * scale_x;
+                dx1 = dx0 + sw * scale_x;
+            } else {
+                // Slices run right-to-left on screen and sample backwards.
+                dx1 = d->dx + d->dw - x0 * scale_x;
+                dx0 = dx1 - sw * scale_x;
+                float tmp = u0; u0 = u1; u1 = tmp;
+            }
+
+            TexVertex *v = sceGuGetMemory(2 * sizeof(TexVertex));
+            v[0] = (TexVertex){ u0, 0, dx0, dy0, 0 };
+            v[1] = (TexVertex){ u1, (float)sh, dx1, dy1, 0 };
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                           2, 0, v);
+        }
+    }
+
+    sceGuDisable(GU_TEXTURE_2D);
+    set_blend(PLAT_BLEND_NORMAL);
 }

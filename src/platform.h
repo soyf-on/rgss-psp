@@ -3,6 +3,8 @@
 #ifndef PLATFORM_H
 #define PLATFORM_H
 
+#include <stdint.h>
+
 #define PLAT_SCREEN_W 480
 #define PLAT_SCREEN_H 272
 
@@ -38,7 +40,36 @@ unsigned plat_buttons(void);
 void plat_begin_frame(unsigned clear_argb);
 void plat_end_frame(void);
 
-// Colours are 0xAARRGGBB everywhere outside the platform layer.
+// Colours passed as `unsigned` are 0xAARRGGBB.
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb);
+
+// Restricts drawing to a rectangle (for viewports). plat_clip_reset() = whole screen.
+void plat_clip(int x, int y, int w, int h);
+void plat_clip_reset(void);
+
+// --- Textures -------------------------------------------------------------
+// A texture is CPU-side pixel memory the GPU can draw from. Pixels are
+// 32-bit with bytes in R,G,B,A order (so 0xAABBGGRR as a little-endian
+// uint32), straight (not premultiplied) alpha. Rows are `stride` pixels apart.
+// After changing pixels, call plat_tex_dirty() before the next draw.
+
+typedef struct PlatTexture PlatTexture;
+
+PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL if out of memory
+void plat_tex_destroy(PlatTexture *t);
+uint32_t *plat_tex_pixels(PlatTexture *t, int *stride);
+void plat_tex_dirty(PlatTexture *t);
+
+enum { PLAT_BLEND_NORMAL = 0, PLAT_BLEND_ADD = 1, PLAT_BLEND_SUB = 2 };
+
+typedef struct {
+    int sx, sy, sw, sh;     // source rectangle in texture pixels (must lie inside the texture)
+    float dx, dy, dw, dh;   // destination rectangle on screen
+    unsigned char alpha;    // 0-255, multiplies the texture's own alpha
+    unsigned char blend;    // PLAT_BLEND_*
+    unsigned char mirror;   // flip horizontally
+} PlatDraw;
+
+void plat_draw_tex(PlatTexture *t, const PlatDraw *d);
 
 #endif

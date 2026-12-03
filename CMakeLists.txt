@@ -12,6 +12,7 @@ set(MRBC ${MRUBY_BUILD}/host/bin/mrbc)
 # Files are compiled into one blob and run in this order.
 set(RUBY_SOURCES
   ${CMAKE_SOURCE_DIR}/ruby/kernel.rb
+  ${CMAKE_SOURCE_DIR}/ruby/compat.rb
   ${CMAKE_SOURCE_DIR}/ruby/main.rb
 )
 add_custom_command(
@@ -22,6 +23,12 @@ add_custom_command(
 
 set(CORE_SOURCES
   src/main.c
+  src/rgss/rgss.c
+  src/rgss/types.c
+  src/rgss/bitmap.c
+  src/rgss/sprite.c
+  src/rgss/graphics.c
+  src/rgss/input.c
   ${CMAKE_BINARY_DIR}/main_rb.c
 )
 
@@ -46,3 +53,9 @@ target_compile_options(rgss_psp PRIVATE -Wall -O2)
 target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET)
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
+
+# Test assets go next to the executable / EBOOT (the game folder). Runs on
+# every build so changed assets are picked up even without a relink.
+add_custom_target(testgame ALL
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/testgame $<TARGET_FILE_DIR:rgss_psp>
+)
