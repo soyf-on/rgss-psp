@@ -1,0 +1,50 @@
+# mruby build config: a host build (gives us `mrbc` to precompile Ruby on the PC)
+# plus the PSP cross build that gets linked into EBOOT.PBP.
+# Based on vendor/mruby/build_config/playstationportable.rb.
+
+MRuby::Build.new do |conf|
+  toolchain :gcc
+  conf.gembox "default"
+end
+
+MRuby::CrossBuild.new("psp") do |conf|
+  toolchain :gcc
+
+  pspdev = ENV["PSPDEV"] || File.expand_path("~/pspdev")
+  bin = "#{pspdev}/bin"
+
+  conf.cc do |cc|
+    cc.command = "#{bin}/psp-gcc"
+    cc.flags << ["-O2", "-G0", "-D_PSP_FW_VERSION=600"]
+    cc.include_paths << ["#{pspdev}/psp/include", "#{pspdev}/psp/sdk/include"]
+    cc.compile_options = %(%{flags} -o "%{outfile}" -c "%{infile}")
+  end
+
+  conf.cxx do |cxx|
+    cxx.command = "#{bin}/psp-g++"
+    cxx.include_paths = conf.cc.include_paths.dup
+    cxx.flags = conf.cc.flags.dup
+    cxx.flags << %w[-fno-rtti -fno-exceptions]
+    cxx.defines = conf.cc.defines.dup
+    cxx.compile_options = conf.cc.compile_options.dup
+  end
+
+  conf.linker do |linker|
+    linker.command = "#{bin}/psp-gcc"
+    linker.flags << ["-Wl,-zmax-page-size=128"]
+  end
+
+  conf.bins = []
+  conf.build_mrbtest_lib_only
+
+  %w[
+    mruby-metaprog mruby-pack mruby-sprintf mruby-math mruby-time mruby-struct
+    mruby-compar-ext mruby-enum-ext mruby-string-ext mruby-numeric-ext
+    mruby-array-ext mruby-hash-ext mruby-range-ext mruby-proc-ext
+    mruby-symbol-ext mruby-random mruby-object-ext mruby-objectspace
+    mruby-fiber mruby-enumerator mruby-enum-lazy mruby-toplevel-ext
+    mruby-kernel-ext mruby-class-ext mruby-compiler mruby-binding mruby-catch
+    mruby-enum-chain mruby-error mruby-exit mruby-proc-binding
+    mruby-regexp mruby-eval mruby-method mruby-set
+  ].each { |g| conf.gem core: g }
+end

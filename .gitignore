@@ -1,0 +1,5 @@
+build/
+# Never commit game files (players supply their own copy).
+game/
+*.rgss3a
+*.rvdata2
