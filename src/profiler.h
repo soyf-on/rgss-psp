@@ -5,4 +5,6 @@
 void profiler_start(mrb_state *mrb);
 int profiler_active(void);
 void profiler_report(mrb_state *mrb, int reset);
+// PSP: logs where the game is stuck if frames stop for 5 s.
+void watchdog_start(mrb_state *mrb);
 #endif

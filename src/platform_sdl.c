@@ -241,6 +241,8 @@ PlatTexture *plat_tex_create(int w, int h) {
     return t;
 }
 
+void plat_collect(void) {}
+
 void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
     SDL_DestroyTexture(t->tex);

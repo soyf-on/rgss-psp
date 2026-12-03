@@ -91,7 +91,10 @@ void plat_clip_reset(void);
 typedef struct PlatTexture PlatTexture;
 
 PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL if out of memory
-void plat_tex_destroy(PlatTexture *t);
+void plat_tex_destroy(PlatTexture *t); // may be freed later (after the GPU is done)
+// Frees destroyed textures now if possible (between frames); for when memory
+// is needed right away.
+void plat_collect(void);
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride);
 void plat_tex_dirty(PlatTexture *t);
 // True if `t` was modified (plat_tex_dirty) after `since` was last modified.

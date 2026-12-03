@@ -86,6 +86,7 @@ int main(int argc, char **argv) {
     if (dev && !run) run = "rgss_dev.rb";
 
     profiler_start(mrb);
+    watchdog_start(mrb);
     mrb_load_irep(mrb, setup_rb);
     if (!mrb->exc) {
         if (dev) {

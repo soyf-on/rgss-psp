@@ -147,6 +147,7 @@ static int is_star(Tilemap *t, int id) {
 
 // Draws one pass. upper=0: all non-star tiles + shadows; upper=1: star tiles.
 static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int upper) {
+    rgss_stage("tilemap");
     RTable *m = t->map_data;
     if (!t->visible || !m || m->xsize <= 0 || m->ysize <= 0) return;
     RRect area;

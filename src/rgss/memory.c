@@ -62,6 +62,7 @@ int rgss_free_memory(mrb_state *mrb, int force) {
         return 0;
     }
     int freed = mrb_integer_p(n) ? (int)mrb_integer(n) : 0;
+    plat_collect(); // actually release the pixel memory now
     if (freed)
         printf("[memory] freed %d cached images: %ld KB -> %ld KB\n", freed, before / 1024, memory_used() / 1024);
     return freed;

@@ -14,6 +14,7 @@
 
 #include <mruby/class.h>
 #include <mruby/variable.h>
+#include <stdio.h>
 
 typedef struct {
     Drawable base; // must be first; holds z and viewport
@@ -358,6 +359,13 @@ static void draw_image(PlatTexture *t, int w, int h, float dx, float dy, float d
 
 static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     Window *w = (Window *)d;
+#ifdef PSP
+    static char stage[128];
+    snprintf(stage, sizeof stage, "drawing window %dx%d at %d,%d open %d cursor %dx%d contents %dx%d",
+             w->width, w->height, w->x, w->y, w->openness, w->cursor_rect->width, w->cursor_rect->height,
+             w->contents ? w->contents->width : -1, w->contents ? w->contents->height : -1);
+    plat_stage = stage;
+#endif
     if (!w->visible || w->openness == 0 || w->width <= 0 || w->height <= 0) return;
     Bitmap *skin = w->skin && w->skin->tex ? w->skin : NULL;
 

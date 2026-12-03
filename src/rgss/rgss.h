@@ -165,6 +165,14 @@ typedef struct {
 } RgssPerf;
 extern RgssPerf rgss_perf;
 
+// Records what's being drawn (shown by the PSP watchdog if drawing hangs).
+#ifdef PSP
+extern volatile const char *plat_stage;
+#define rgss_stage(what) (plat_stage = "drawing " what)
+#else
+#define rgss_stage(what) ((void)0)
+#endif
+
 // Raise RGSSError("disposed <what>").
 void rgss_raise_disposed(mrb_state *mrb, const char *what);
 

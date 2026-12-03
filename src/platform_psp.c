@@ -34,9 +34,13 @@ static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_BYTES / 4];
 // the GPU draws while the game's scripts compute the next frame, and
 // plat_begin_frame waits for it (finish_previous) and shows the result.
 static int gpu_pending;
+static int in_frame;             // between plat_begin_frame and plat_end_frame
+static void free_deferred(void); // see plat_tex_destroy
 static unsigned long last_swap_us;
 unsigned long plat_wait_us; // time spent waiting for the GPU / display (stats)
 volatile int plat_waiting;
+volatile const char *plat_stage = "boot"; // what the main thread is doing (watchdog)
+volatile unsigned plat_frames;
 
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
 
@@ -153,6 +157,8 @@ int plat_init(void) {
 }
 
 void plat_shutdown(void) {
+    sceGuSync(0, 0);
+    free_deferred();
     fflush(stdout);
     fclose(stdout);
     exited = 1;
@@ -183,13 +189,16 @@ void plat_poll(void) {
 unsigned plat_buttons(void) { return buttons; }
 
 static void save_shot(void);
+void plat_report_memory(void);
 
 // Waits for the GPU to finish the previous frame and shows it.
 static void finish_previous(void) {
     if (!gpu_pending) return;
     unsigned long t0 = plat_time_us();
     plat_waiting = 1;
+    plat_stage = "waiting for GPU (sceGuSync)";
     sceGuSync(0, 0);
+    plat_stage = "waiting for vsync";
     for (int i = 0; i < nshots; i++)
         if (shot_frames[i] == frame_no) save_shot();
     // Hold at most 60 fps; when we're already late, show the frame right away
@@ -201,10 +210,13 @@ static void finish_previous(void) {
     plat_wait_us += last_swap_us - t0;
     plat_waiting = 0;
     gpu_pending = 0;
+    free_deferred(); // the GPU is done with everything from earlier frames
 }
 
 void plat_begin_frame(unsigned clear_argb) {
     finish_previous();
+    in_frame = 1;
+    plat_stage = "drawing";
     scePowerTick(PSP_POWER_TICK_ALL); // the game is running: no auto-sleep
     sceGuStart(GU_DIRECT, gu_list);
     sceGuClearColor(argb_to_abgr(clear_argb));
@@ -229,8 +241,11 @@ static void save_shot(void) {
 
 void plat_end_frame(void) {
     sceGuFinish(); // the GPU starts drawing; we return to the game
+    in_frame = 0;
     gpu_pending = 1;
     frame_no++;
+    plat_frames++;
+    plat_stage = "running game scripts";
 }
 
 // True if the command list has room for `bytes` more (plus a safety margin).
@@ -296,12 +311,37 @@ PlatTexture *plat_tex_create(int w, int h) {
     return t;
 }
 
+// The GPU may still read a texture from the frame being built or drawn, and
+// waiting for it (sceGuSync) mid-frame would deadlock. So textures are freed
+// later, once the GPU has finished (free_deferred), not immediately.
+typedef struct Deferred { struct Deferred *next; uint32_t *px; PlatTexture *t; } Deferred;
+static Deferred *deferred_list;
+
+static void free_deferred(void) {
+    while (deferred_list) {
+        Deferred *d = deferred_list;
+        deferred_list = d->next;
+        free(d->px);
+        free(d->t);
+        free(d);
+    }
+}
+
 void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
-    // The GPU may still be reading it from this frame's list.
-    sceGuSync(0, 0);
-    free(t->px);
-    free(t);
+    Deferred *d = malloc(sizeof *d);
+    if (!d) { // can't queue it: only safe to free right away between frames
+        if (!in_frame) { sceGuSync(0, 0); free(t->px); free(t); }
+        return;
+    }
+    *d = (Deferred){ deferred_list, t->px, t };
+    deferred_list = d;
+}
+
+void plat_collect(void) {
+    if (in_frame) return; // can't wait for the GPU while building a frame
+    if (gpu_pending) sceGuSync(0, 0);
+    free_deferred();
 }
 
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {

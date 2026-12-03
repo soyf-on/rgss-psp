@@ -154,6 +154,7 @@ static mrb_value plane_set_visible(mrb_state *mrb, mrb_value self) {
 
 // Tiles the bitmap over the area, starting from a phase given by ox/oy.
 static void draw_plane(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
+    rgss_stage("plane");
     Plane *p = (Plane *)d;
     Bitmap *b = p->bitmap;
     if (!p->visible || !b || !b->tex || p->opacity == 0 || p->zoom_x <= 0 || p->zoom_y <= 0) return;

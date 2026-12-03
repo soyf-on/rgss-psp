@@ -244,6 +244,7 @@ static void draw_part(Sprite *s, RRect src, float dx, float dy, int y0, int y1, 
 }
 
 static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
+    rgss_stage("sprite");
     Sprite *s = (Sprite *)d;
     Bitmap *b = s->bitmap;
     if (!b || !b->tex || !s->visible || s->opacity == 0) return;

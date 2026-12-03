@@ -106,6 +106,62 @@ void profiler_start(mrb_state *mrb) {
 
 int profiler_active(void) { return prof_mrb != NULL; }
 
+#ifdef PSP
+// --- Watchdog (PSP) ----------------------------------------------------------
+// If no frame completes for 5 s, logs what the main thread is doing: its stage
+// (script / draw / gpu wait, see plat_stage) and the Ruby call stack with
+// script names and line numbers. Repeats every 10 s while stuck.
+#include <mruby/debug.h>
+
+static mrb_state *wd_mrb;
+extern volatile const char *plat_stage;
+extern volatile unsigned plat_frames;
+
+static void log_ruby_stack(mrb_state *mrb) {
+    if (!mrb->c || !mrb->c->ci) return;
+    int n = 0;
+    for (mrb_callinfo *ci = mrb->c->ci; ci >= mrb->c->cibase && n < 12; ci--, n++) {
+        const char *name = ci->mid ? mrb_sym_name(mrb, ci->mid) : "(block)";
+        if (ci->proc && !MRB_PROC_CFUNC_P(ci->proc) && ci->proc->body.irep && ci->pc) {
+            const mrb_irep *irep = ci->proc->body.irep;
+            const char *file = mrb_debug_get_filename(mrb, irep, (uint32_t)(ci->pc - irep->iseq));
+            int line = mrb_debug_get_line(mrb, irep, (uint32_t)(ci->pc - irep->iseq));
+            printf("    %s:%d in %s\n", file ? file : "?", line, name);
+        } else {
+            printf("    [C] %s\n", name);
+        }
+    }
+}
+
+static int watchdog_thread(SceSize args, void *argp) {
+    unsigned last = plat_frames, stuck = 0;
+    for (;;) {
+        sceKernelDelayThread(1000000);
+        if (plat_frames != last) {
+            last = plat_frames;
+            stuck = 0;
+            continue;
+        }
+        if (++stuck == 5 || (stuck > 5 && stuck % 10 == 0)) {
+            printf("[watchdog] no frame for %u s (frame %u), main thread: %s\n", stuck, last,
+                   plat_stage ? (const char *)plat_stage : "?");
+            log_ruby_stack(wd_mrb);
+            plat_report_memory();
+            plat_log_commit();
+        }
+    }
+    return 0;
+}
+
+void watchdog_start(mrb_state *mrb) {
+    wd_mrb = mrb;
+    int th = sceKernelCreateThread("watchdog", watchdog_thread, 0x11, 0x4000, 0, 0);
+    if (th >= 0) sceKernelStartThread(th, 0, 0);
+}
+#else
+void watchdog_start(mrb_state *mrb) { (void)mrb; }
+#endif
+
 static int by_self(const void *a, const void *b) { return (int)((const Entry *)b)->self - (int)((const Entry *)a)->self; }
 static int by_total(const void *a, const void *b) { return (int)((const Entry *)b)->total - (int)((const Entry *)a)->total; }
 

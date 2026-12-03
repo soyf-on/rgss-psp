@@ -45,6 +45,7 @@ void rgss_viewport_area(Viewport *vp, RRect *out) {
 }
 
 static void viewport_draw(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
+    rgss_stage("viewport");
     Viewport *v = (Viewport *)d;
     if (!v->visible || v->rect->width <= 0 || v->rect->height <= 0) return;
     rgss_clip_push(v->rect->x, v->rect->y, v->rect->width, v->rect->height);
