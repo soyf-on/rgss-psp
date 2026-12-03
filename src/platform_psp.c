@@ -163,6 +163,19 @@ int plat_init(void) {
     draw_buf = fbp0;
     disp_buf = fbp1;
 
+    // Developer option: rgss_memlimit.txt holding a number of KB to set aside
+    // (never freed), to make the emulator's 52 MB act like a real PSP's ~38.
+    FILE *mf = fopen("rgss_memlimit.txt", "r");
+    if (mf) {
+        int kb = 0;
+        if (fscanf(mf, "%d", &kb) == 1 && kb > 0) {
+            char *block = malloc((size_t)kb * 1024);
+            if (block) memset(block, 1, (size_t)kb * 1024); // really use it
+            printf("[memory] set aside %d KB for testing (%s)\n", kb, block ? "ok" : "failed");
+        }
+        fclose(mf);
+    }
+
     FILE *tf = fopen("rgss_trace.txt", "r");
     if (tf) {
         plat_trace = 1;
