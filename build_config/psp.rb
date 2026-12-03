@@ -25,8 +25,13 @@ MRuby::Build.new do |conf|
   conf.gem core: "mruby-bigint"
 end
 
+# MRI-like limits for the game runtime: mruby caps arrays at 131072 elements
+# by default; real Ruby (which games are written for) has no cap.
+ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0]
+
 MRuby::Build.new("desktop") do |conf|
   toolchain :gcc
+  conf.defines.concat ENGINE_DEFINES
   conf.cc.flags << "-O2"
   conf.bins = []
   ENGINE_GEMS.each { |g| conf.gem core: g }
@@ -34,6 +39,7 @@ end
 
 MRuby::CrossBuild.new("psp") do |conf|
   toolchain :gcc
+  conf.defines.concat ENGINE_DEFINES
 
   pspdev = ENV["PSPDEV"] || File.expand_path("~/pspdev")
   bin = "#{pspdev}/bin"

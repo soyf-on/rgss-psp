@@ -19,6 +19,9 @@ void rgss_init(mrb_state *mrb) {
     mrb_define_class_under(mrb, errno_mod, "ENOENT", mrb->eStandardError_class);
 
     rgss_init_types(mrb);
+    rgss_init_table(mrb);
+    rgss_init_marshal(mrb);
+    rgss_init_fs(mrb);
     rgss_init_bitmap(mrb);
     rgss_init_text(mrb);
     rgss_init_sprite(mrb);

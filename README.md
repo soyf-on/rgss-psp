@@ -42,6 +42,10 @@ This produces:
 
 `./build.sh psp` or `./build.sh desktop` builds just one.
 
+Developer option: put a `rgss_dev.rb` in the game folder (or, on desktop,
+set `RGSS_RUN=/path/to/script.rb`) to run that script instead of the
+built-in one.
+
 ## Layout
 
 | Path | What |
@@ -52,6 +56,7 @@ This produces:
 | `src/rgss/` | The RGSS classes, in C |
 | `ruby/` | Ruby side: printing, MRI compatibility, test scene (precompiled to bytecode) |
 | `testgame/` | Test data: our own generated images (`tools/make_test_assets.py`) and the DejaVu Sans font (free license, see `testgame/Fonts/`) |
+| `tests/` | Checks run against real Ruby, e.g. `marshal_check.rb` (see its header) |
 | `tools/` | Dev helpers (`shot.py` screenshots the desktop build, `ppsspp.sh` runs the EBOOT in PPSSPP and prints its log) |
 | `build_config/psp.rb` | mruby cross-build config |
 | `vendor/mruby` | mruby (submodule) |
@@ -60,7 +65,7 @@ This produces:
 
 1. ~~Toolchain + mruby on PSP~~, ~~desktop build~~
 2. RGSS3 classes: ~~`Bitmap`~~, ~~`Sprite`~~ (basic), ~~`Viewport`~~, ~~`Window`~~, ~~text~~, `Tilemap`, `Plane`, `Table`
-3. ~~`Input`~~, `Audio`, ~~`Graphics`~~ (basic), `RPG::*` data + `Marshal` loading
+3. ~~`Input`~~, `Audio`, ~~`Graphics`~~ (basic), ~~`Marshal`~~, ~~`Table`~~, ~~`File`/`Dir` (minimal)~~, `RPG::*` classes
 4. PC converter (assets downsized/re-encoded for PSP memory)
 5. Fitting a 544×416 game on a 480×272 screen
 6. Black Souls title screen → gameplay

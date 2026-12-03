@@ -7,25 +7,34 @@ set(CMAKE_C_STANDARD 11)
 set(MRUBY_BUILD ${CMAKE_SOURCE_DIR}/build/mruby)
 set(MRBC ${MRUBY_BUILD}/host/bin/mrbc)
 
-# Precompile the Ruby side to bytecode embedded as a C array, so the PSP
+# Precompile the Ruby side to bytecode embedded as C arrays, so the PSP
 # doesn't spend RAM and time parsing it at startup.
-# Files are compiled into one blob and run in this order.
-set(RUBY_SOURCES
+#   setup_rb: support code, run first, in this order
+#   main_rb:  what runs after it (for now the engine test scene)
+set(RUBY_SETUP
   ${CMAKE_SOURCE_DIR}/ruby/kernel.rb
   ${CMAKE_SOURCE_DIR}/ruby/compat.rb
   ${CMAKE_SOURCE_DIR}/ruby/font.rb
-  ${CMAKE_SOURCE_DIR}/ruby/main.rb
+  ${CMAKE_SOURCE_DIR}/ruby/file.rb
+)
+add_custom_command(
+  OUTPUT ${CMAKE_BINARY_DIR}/setup_rb.c
+  COMMAND ${MRBC} -Bsetup_rb -o ${CMAKE_BINARY_DIR}/setup_rb.c ${RUBY_SETUP}
+  DEPENDS ${RUBY_SETUP} ${MRBC}
 )
 add_custom_command(
   OUTPUT ${CMAKE_BINARY_DIR}/main_rb.c
-  COMMAND ${MRBC} -Bmain_rb -o ${CMAKE_BINARY_DIR}/main_rb.c ${RUBY_SOURCES}
-  DEPENDS ${RUBY_SOURCES} ${MRBC}
+  COMMAND ${MRBC} -Bmain_rb -o ${CMAKE_BINARY_DIR}/main_rb.c ${CMAKE_SOURCE_DIR}/ruby/main.rb
+  DEPENDS ${CMAKE_SOURCE_DIR}/ruby/main.rb ${MRBC}
 )
 
 set(CORE_SOURCES
   src/main.c
   src/rgss/rgss.c
   src/rgss/types.c
+  src/rgss/table.c
+  src/rgss/marshal.c
+  src/rgss/fs.c
   src/rgss/bitmap.c
   src/rgss/text.c
   src/rgss/drawable.c
@@ -34,6 +43,7 @@ set(CORE_SOURCES
   src/rgss/window.c
   src/rgss/graphics.c
   src/rgss/input.c
+  ${CMAKE_BINARY_DIR}/setup_rb.c
   ${CMAKE_BINARY_DIR}/main_rb.c
 )
 

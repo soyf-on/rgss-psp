@@ -216,6 +216,28 @@ static mrb_value rect_copy(mrb_state *mrb, mrb_value self) { return copy_data(mr
 static mrb_value color_copy(mrb_state *mrb, mrb_value self) { return copy_data(mrb, self, &rgss_color_type, sizeof(RColor)); }
 static mrb_value tone_copy(mrb_state *mrb, mrb_value self) { return copy_data(mrb, self, &rgss_tone_type, sizeof(RTone)); }
 
+// --- Marshal form ----------------------------------------------------------
+// Color and Tone are dumped as four little-endian doubles.
+
+static mrb_value quad_dump(mrb_state *mrb, mrb_value self, const QuadKind *k) {
+    double *q = quad_get(mrb, self, k);
+    return mrb_str_new(mrb, (const char *)q, sizeof(double) * 4);
+}
+
+static mrb_value quad_load(mrb_state *mrb, mrb_value klass, const QuadKind *k) {
+    mrb_value s;
+    mrb_get_args(mrb, "S", &s);
+    if (RSTRING_LEN(s) < (mrb_int)(sizeof(double) * 4)) mrb_raisef(mrb, E_ARGUMENT_ERROR, "bad %s data", k->type->struct_name);
+    double *q = mrb_malloc(mrb, sizeof(double) * 4);
+    memcpy(q, RSTRING_PTR(s), sizeof(double) * 4);
+    return new_of(mrb, mrb_class_ptr(klass), k->type, q);
+}
+
+static mrb_value color_dump(mrb_state *mrb, mrb_value self) { return quad_dump(mrb, self, &color_kind); }
+static mrb_value tone_dump(mrb_state *mrb, mrb_value self) { return quad_dump(mrb, self, &tone_kind); }
+static mrb_value color_load(mrb_state *mrb, mrb_value klass) { return quad_load(mrb, klass, &color_kind); }
+static mrb_value tone_load(mrb_state *mrb, mrb_value klass) { return quad_load(mrb, klass, &tone_kind); }
+
 // --- Setup ---------------------------------------------------------------
 
 void rgss_init_types(mrb_state *mrb) {
@@ -238,6 +260,8 @@ void rgss_init_types(mrb_state *mrb) {
     mrb_define_method(mrb, color_class, "initialize", color_init, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, color_class, "set", color_set, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, color_class, "initialize_copy", color_copy, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, color_class, "_dump", color_dump, MRB_ARGS_OPT(1));
+    mrb_define_class_method(mrb, color_class, "_load", color_load, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, color_class, "==", color_eq, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, color_class, "to_s", color_to_s, MRB_ARGS_NONE());
     mrb_define_method(mrb, color_class, "inspect", color_to_s, MRB_ARGS_NONE());
@@ -247,6 +271,8 @@ void rgss_init_types(mrb_state *mrb) {
     mrb_define_method(mrb, tone_class, "initialize", tone_init, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, tone_class, "set", tone_set, MRB_ARGS_OPT(4));
     mrb_define_method(mrb, tone_class, "initialize_copy", tone_copy, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, tone_class, "_dump", tone_dump, MRB_ARGS_OPT(1));
+    mrb_define_class_method(mrb, tone_class, "_load", tone_load, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, tone_class, "==", tone_eq, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, tone_class, "to_s", tone_to_s, MRB_ARGS_NONE());
     mrb_define_method(mrb, tone_class, "inspect", tone_to_s, MRB_ARGS_NONE());
