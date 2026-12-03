@@ -267,7 +267,7 @@ void plat_poll(void) {
         { PSP_CTRL_CROSS, PLAT_BTN_CROSS },       { PSP_CTRL_SQUARE, PLAT_BTN_SQUARE },
     };
     SceCtrlData pad;
-    sceCtrlReadBufferPositive(&pad, 1);
+    sceCtrlPeekBufferPositive(&pad, 1); // Peek: Read would block until the next vblank
     buttons = 0;
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
         if (pad.Buttons & map[i].psp) buttons |= map[i].plat;

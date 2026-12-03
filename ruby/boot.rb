@@ -42,8 +42,6 @@ def load_data(path)
 end
 
 def __rgss_boot
-  # Generational GC: most garbage in RGSS games is short-lived (per frame).
-  GC.generational_mode = true if GC.respond_to?(:generational_mode=)
   t0 = Time.now
   $RGSS_SCRIPTS = load_data("Data/Scripts.rvdata2")
   times = []
