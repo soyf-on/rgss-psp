@@ -13,14 +13,14 @@ static const char *key_names[K_COUNT] = {
     "SHIFT", "CTRL", "ALT", "F5", "F6", "F7", "F8", "F9",
 };
 
-// PSP buttons for each RGSS button. TODO: make this configurable (e.g. for
-// circle-confirm, the Japanese convention).
+// PSP buttons for each RGSS button. Circle confirms (the Japanese
+// convention). TODO: option for cross-confirm.
 static const unsigned key_map[K_COUNT] = {
     [K_DOWN] = PLAT_BTN_DOWN, [K_LEFT] = PLAT_BTN_LEFT,
     [K_RIGHT] = PLAT_BTN_RIGHT, [K_UP] = PLAT_BTN_UP,
     [K_A] = PLAT_BTN_SQUARE,                     // dash
-    [K_B] = PLAT_BTN_CIRCLE | PLAT_BTN_TRIANGLE, // cancel / menu
-    [K_C] = PLAT_BTN_CROSS,                      // confirm
+    [K_B] = PLAT_BTN_CROSS | PLAT_BTN_TRIANGLE,  // cancel / menu
+    [K_C] = PLAT_BTN_CIRCLE,                     // confirm
     [K_X] = PLAT_BTN_SELECT, [K_Y] = 0, [K_Z] = PLAT_BTN_START,
     [K_L] = PLAT_BTN_LTRIGGER, [K_R] = PLAT_BTN_RTRIGGER,
     [K_SHIFT] = PLAT_BTN_SQUARE,

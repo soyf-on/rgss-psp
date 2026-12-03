@@ -1,6 +1,6 @@
 # Engine test scene (temporary, until we run real game scripts). Exercises
 # Bitmap loading and drawing, Sprite options, Graphics and Input.
-#   d-pad: move   L/R: scroll backdrop   ✕: toggle zoom   ○: fade out/in
+#   d-pad: move   L/R: scroll backdrop   ○: toggle zoom   ✕: fade out/in
 
 puts "rgss-psp test scene, mruby #{MRUBY_VERSION}"
 

@@ -36,7 +36,7 @@ This produces:
 - `build/psp/EBOOT.PBP`: copy it to `PSP/GAME/rgss-psp/` on the memory
   stick, or open it in PPSSPP.
 - `build/desktop/rgss_psp`: the same engine as a PC window (480×272 shown
-  scaled), for fast testing. Keys: arrows = d-pad, Z = ✕, X = ○, A = □,
+  scaled), for fast testing. Keys: arrows = d-pad, Z = ○ (confirm), X = ✕ (cancel), A = □,
   S = △, Q/W = L/R, Enter = Start, Backspace = Select, Esc = quit.
 
 `./build.sh psp` or `./build.sh desktop` builds just one.

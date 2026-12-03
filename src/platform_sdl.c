@@ -1,7 +1,7 @@
 // Desktop implementation of platform.h using SDL2, for fast testing on a PC.
 // The window shows the PSP's 480x272 screen scaled up 2x.
 //
-// Keys: arrows = d-pad, Z = cross, X = circle, A = square, S = triangle,
+// Keys: arrows = d-pad, Z = circle (confirm), X = cross (cancel), A = square, S = triangle,
 //       Q/W = L/R triggers, Enter = start, Backspace = select.
 #include "platform.h"
 
@@ -70,7 +70,7 @@ void plat_poll(void) {
     static const struct { SDL_Scancode key; unsigned plat; } map[] = {
         { SDL_SCANCODE_UP, PLAT_BTN_UP },        { SDL_SCANCODE_DOWN, PLAT_BTN_DOWN },
         { SDL_SCANCODE_LEFT, PLAT_BTN_LEFT },    { SDL_SCANCODE_RIGHT, PLAT_BTN_RIGHT },
-        { SDL_SCANCODE_Z, PLAT_BTN_CROSS },      { SDL_SCANCODE_X, PLAT_BTN_CIRCLE },
+        { SDL_SCANCODE_Z, PLAT_BTN_CIRCLE },     { SDL_SCANCODE_X, PLAT_BTN_CROSS },
         { SDL_SCANCODE_A, PLAT_BTN_SQUARE },     { SDL_SCANCODE_S, PLAT_BTN_TRIANGLE },
         { SDL_SCANCODE_Q, PLAT_BTN_LTRIGGER },   { SDL_SCANCODE_W, PLAT_BTN_RTRIGGER },
         { SDL_SCANCODE_RETURN, PLAT_BTN_START }, { SDL_SCANCODE_BACKSPACE, PLAT_BTN_SELECT },
