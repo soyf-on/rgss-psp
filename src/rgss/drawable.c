@@ -68,6 +68,19 @@ static void ui_transform(void) {
 
 static void map_transform(void) { set_transform(1, (float)-cam_x, (float)-cam_y); }
 
+static int message_pos = 2;
+void rgss_set_message_position(int pos) { message_pos = pos; }
+
+// Message windows: game screen scaled to fill the device width (bigger text
+// than the evenly shrunk UI), anchored to the message box's position.
+static void message_transform(void) {
+    float s = (float)PLAT_SCREEN_W / plat_game_w;
+    if (s > 1) s = 1;
+    float extra = PLAT_SCREEN_H - plat_game_h * s; // negative: part of the screen is cut off
+    float oy = message_pos == 0 ? 0 : message_pos == 1 ? extra / 2 : extra;
+    set_transform(s, (PLAT_SCREEN_W - plat_game_w * s) / 2, oy);
+}
+
 void rgss_visible_area(RRect *out) {
     int x0 = (int)((0 - cur_x) / cur_scale) - 1, y0 = (int)((0 - cur_y) / cur_scale) - 1;
     int x1 = (int)((PLAT_SCREEN_W - cur_x) / cur_scale) + 2, y1 = (int)((PLAT_SCREEN_H - cur_y) / cur_scale) + 2;
@@ -98,6 +111,7 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
         for (i = 0; i < n; i++) {
             int layer = order[i]->layer;
             if (map_active && (layer == LAYER_MAP || layer == LAYER_PLANE)) map_transform();
+            else if (layer == LAYER_MESSAGE) message_transform();
             else ui_transform();
             order[i]->draw(mrb, order[i], off_x, off_y);
         }

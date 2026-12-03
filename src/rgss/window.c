@@ -417,6 +417,14 @@ static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     }
 }
 
+// __message_layer = true: part of the message box group (see drawable.c).
+static mrb_value window_set_message_layer(mrb_state *mrb, mrb_value self) {
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    get_win(mrb, self)->base.layer = mrb_test(v) ? LAYER_MESSAGE : LAYER_UI;
+    return v;
+}
+
 // --- Setup ------------------------------------------------------------------------
 
 void rgss_init_window(mrb_state *mrb) {
@@ -437,4 +445,5 @@ void rgss_init_window(mrb_state *mrb) {
     ACC(padding) ACC(padding_bottom)
     ACC(opacity) ACC(back_opacity) ACC(contents_opacity) ACC(openness)
     ACC(active) ACC(visible) ACC(arrows_visible) ACC(pause)
+    mrb_define_method(mrb, c, "__message_layer=", window_set_message_layer, MRB_ARGS_REQ(1));
 }

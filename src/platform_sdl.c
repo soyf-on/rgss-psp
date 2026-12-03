@@ -48,7 +48,8 @@ static int nshots;
 
 struct PlatTexture {
     int w, h, stride;
-    uint32_t *px;
+    uint32_t *px;     // 32-bit pixels, or NULL for a 16-bit texture
+    uint16_t *px16;   // 16-bit (5551) pixels
     SDL_Texture *tex;
     int dirty;
     unsigned long version; // bumped by plat_tex_dirty (global order)
@@ -238,8 +239,36 @@ void plat_clip_reset(void) {
     SDL_RenderSetClipRect(renderer, NULL);
 }
 
+// ABGR1555 = the PSP's 5551 layout (R in the low bits, alpha on top).
+PlatTexture *plat_tex_create16(int w, int h) {
+    PlatTexture *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    t->w = w;
+    t->h = h;
+    t->stride = (w + 15) & ~15;
+    t->px16 = calloc((size_t)t->stride * h, 2);
+    t->tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR1555, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (!t->px16 || !t->tex) {
+        if (t->tex) SDL_DestroyTexture(t->tex);
+        free(t->px16);
+        free(t);
+        return NULL;
+    }
+    t->dirty = 1;
+    return t;
+}
+
+int plat_tex_is16(PlatTexture *t) { return t->px == NULL; }
+
+uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride) {
+    if (stride) *stride = t->stride;
+    return t->px16;
+}
+
 PlatTexture *plat_tex_create(int w, int h) {
-    PlatTexture *t = malloc(sizeof *t);
+    PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
@@ -266,10 +295,27 @@ void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
     SDL_DestroyTexture(t->tex);
     free(t->px);
+    free(t->px16);
     free(t);
 }
 
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
+    if (!t->px) { // 16-bit: convert to 32-bit for CPU drawing
+        uint32_t *px = calloc((size_t)t->stride * t->h, 4);
+        SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, t->w, t->h);
+        if (px && tex) {
+            for (long i = 0; i < (long)t->stride * t->h; i++) px[i] = plat_px_from16(t->px16[i]);
+            SDL_DestroyTexture(t->tex);
+            free(t->px16);
+            t->px16 = NULL;
+            t->px = px;
+            t->tex = tex;
+            t->dirty = 1;
+        } else {
+            free(px);
+            if (tex) SDL_DestroyTexture(tex);
+        }
+    }
     if (stride) *stride = t->stride;
     return t->px;
 }
@@ -287,7 +333,8 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
     plat_draw_count++;
     if (t->dirty) {
-        SDL_UpdateTexture(t->tex, NULL, t->px, t->stride * 4);
+        if (t->px) SDL_UpdateTexture(t->tex, NULL, t->px, t->stride * 4);
+        else SDL_UpdateTexture(t->tex, NULL, t->px16, t->stride * 2);
         t->dirty = 0;
     }
     SDL_SetTextureAlphaMod(t->tex, d->alpha);

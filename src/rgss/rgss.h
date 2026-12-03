@@ -72,7 +72,8 @@ struct Drawable {
     Viewport *viewport;    // NULL = directly on screen
     // Screen layout (see drawable.c): LAYER_MAP = the map viewport (shown at
     // full size around the player); LAYER_PLANE = a plane, which follows the
-    // map when there is one (fog, parallax); 0 = everything else (shrunk).
+    // map when there is one (fog, parallax); LAYER_MESSAGE = message box and
+    // its name/choice windows (full device width); 0 = everything else (shrunk).
     unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
@@ -84,7 +85,11 @@ struct Drawable {
 void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int));
 void drawable_unlink(Drawable *d);
 
-enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2 };
+enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3 };
+
+// Where the message box is (0 top, 1 middle, 2 bottom): message-layer windows
+// are shown bigger, filling the device width, anchored there.
+void rgss_set_message_position(int pos);
 
 // Focus point (usually the player) in game screen coordinates; the full-size
 // map view is centred on it as far as the map allows.

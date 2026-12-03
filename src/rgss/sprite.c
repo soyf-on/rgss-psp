@@ -269,6 +269,14 @@ static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     draw_part(s, src, dx, dy, bush_from, src.height, s->opacity * s->bush_opacity / 255);
 }
 
+// __message_layer = true: drawn with the message box (see drawable.c).
+static mrb_value sprite_set_message_layer(mrb_state *mrb, mrb_value self) {
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    get_sprite(mrb, self)->base.layer = mrb_test(v) ? LAYER_MESSAGE : LAYER_UI;
+    return v;
+}
+
 // --- Setup ------------------------------------------------------------------
 
 void rgss_init_sprite(mrb_state *mrb) {
@@ -281,6 +289,7 @@ void rgss_init_sprite(mrb_state *mrb) {
     mrb_define_method(mrb, c, "update", sprite_update, MRB_ARGS_NONE());
     mrb_define_method(mrb, c, "width", sprite_width, MRB_ARGS_NONE());
     mrb_define_method(mrb, c, "height", sprite_height, MRB_ARGS_NONE());
+    mrb_define_method(mrb, c, "__message_layer=", sprite_set_message_layer, MRB_ARGS_REQ(1));
 
 #define ACCESSOR(name)                                                         \
     mrb_define_method(mrb, c, #name, sprite_get_##name, MRB_ARGS_NONE());      \

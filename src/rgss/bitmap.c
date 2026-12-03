@@ -4,6 +4,7 @@
 
 #include <mruby/class.h>
 #include <mruby/string.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,15 @@ static Bitmap *self_bitmap(mrb_state *mrb, mrb_value self) {
     return rgss_get_bitmap(mrb, self, 0);
 }
 
+// Pixels for writing (a 16-bit texture becomes 32-bit first).
 static uint32_t *pixels(Bitmap *b, int *stride) { return plat_tex_pixels(b->tex, stride); }
+
+// Reading a pixel without converting a 16-bit bitmap.
+static inline uint32_t read_px(Bitmap *b, int x, int y) {
+    int stride;
+    if (plat_tex_is16(b->tex)) return plat_px_from16(plat_tex_pixels16(b->tex, &stride)[y * stride + x]);
+    return plat_tex_pixels(b->tex, &stride)[y * stride + x];
+}
 
 static uint32_t color_to_px(const RColor *c) {
     return PX((int)c->red, (int)c->green, (int)c->blue, (int)c->alpha);
@@ -74,9 +83,11 @@ static unsigned char *read_file(const char *path, size_t *len) {
 
 // PNG decoding with libpng, row by row straight into the bitmap's pixels: no
 // temporary full-size copies (a 960x1152 animation sheet would otherwise need
-// ~14 MB at once, too much for the PSP). Returns 0 ok, 1 not a PNG/broken,
-// 2 out of memory.
-static int load_png(const char *path, Bitmap *b) {
+// ~14 MB at once, too much for the PSP). With allow16, images whose pixels
+// are all fully opaque or fully transparent are stored 16-bit (half the
+// memory); if a semi-transparent pixel turns up, it starts over at 32-bit.
+// Returns 0 ok, 1 not a PNG/broken, 2 out of memory.
+static int load_png(const char *path, Bitmap *b, int allow16) {
     FILE *f = fopen(path, "rb");
     if (!f) return 1;
     unsigned char sig[8];
@@ -114,8 +125,48 @@ static int load_png(const char *path, Bitmap *b) {
     if (type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
     if (!(type & PNG_COLOR_MASK_ALPHA) && !png_get_valid(png, info, PNG_INFO_tRNS))
         png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    int interlaced = png_get_interlace_type(png, info) != PNG_INTERLACE_NONE;
     png_set_interlace_handling(png);
     png_read_update_info(png, info);
+
+    if (allow16 && !interlaced) {
+        tex = plat_tex_create16((int)w, (int)h);
+        rows = malloc((size_t)w * 4); // one decoded row at a time
+        if (!tex || !rows) {
+            result = 2;
+            png_error(png, "out of memory");
+        }
+        int stride;
+        uint16_t *px = plat_tex_pixels16(tex, &stride);
+        int soft = 0;
+        unsigned char *row = (unsigned char *)rows;
+        for (png_uint_32 y = 0; y < h && !soft; y++) {
+            png_read_row(png, row, NULL);
+            for (png_uint_32 x = 0; x < w; x++) {
+                unsigned char a = row[x * 4 + 3];
+                if (a != 0 && a != 255) { soft = 1; break; }
+                uint32_t p;
+                memcpy(&p, row + x * 4, 4);
+                px[y * stride + x] = a ? plat_px_to16(p) : 0;
+            }
+        }
+        free(rows);
+        rows = NULL;
+        if (soft) { // needs real alpha: decode again at 32-bit
+            plat_tex_destroy(tex);
+            png_destroy_read_struct(&png, &info, NULL);
+            fclose(f);
+            return load_png(path, b, 0);
+        }
+        png_read_end(png, NULL);
+        png_destroy_read_struct(&png, &info, NULL);
+        fclose(f);
+        b->tex = tex;
+        b->width = (int)w;
+        b->height = (int)h;
+        plat_tex_dirty(tex);
+        return 0;
+    }
 
     tex = plat_tex_create((int)w, (int)h);
     rows = malloc(sizeof(png_bytep) * h);
@@ -185,12 +236,19 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
         struct RClass *enoent = mrb_class_get_under(mrb, mrb_module_get(mrb, "Errno"), "ENOENT");
         mrb_raisef(mrb, enoent, "No such file or directory - %s", path);
     }
-    int r = load_png(real, b);
+    // Full-screen artwork keeps 32-bit colour (smooth gradients would band).
+    char lower[512];
+    size_t n = 0;
+    for (; real[n] && n < sizeof lower - 1; n++) lower[n] = (char)tolower((unsigned char)real[n]);
+    lower[n] = '\0';
+    int allow16 = !strstr(lower, "titles") && !strstr(lower, "parallaxes") && !strstr(lower, "pictures") &&
+                  !strstr(lower, "battlebacks");
+    int r = load_png(real, b, allow16);
     if (r == 1) r = load_other(real, b);
     if (r == 2) { // out of memory: free unused cached images and try once more
         printf("[memory] out of memory loading %s, freeing cache\n", path);
         rgss_free_memory(mrb, 1);
-        r = load_png(real, b);
+        r = load_png(real, b, allow16);
         if (r == 1) r = load_other(real, b);
     }
     if (r == 2) {
@@ -352,8 +410,7 @@ static mrb_value bitmap_get_pixel(mrb_state *mrb, mrb_value self) {
     mrb_int x, y;
     mrb_get_args(mrb, "ii", &x, &y);
     if (x < 0 || y < 0 || x >= b->width || y >= b->height) return rgss_color_new(mrb, 0, 0, 0, 0);
-    int stride;
-    uint32_t p = pixels(b, &stride)[y * stride + x];
+    uint32_t p = read_px(b, (int)x, (int)y);
     return rgss_color_new(mrb, PX_R(p), PX_G(p), PX_B(p), PX_A(p));
 }
 
@@ -377,7 +434,10 @@ static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
     if (opacity <= 0 || sr.width <= 0 || sr.height <= 0 || dw <= 0 || dh <= 0) return;
     if (opacity > 255) opacity = 255;
     int ss, ds;
-    uint32_t *sp = pixels(src, &ss), *dp = pixels(dst, &ds);
+    uint32_t *dp = pixels(dst, &ds);
+    int src16 = plat_tex_is16(src->tex);
+    uint32_t *sp = src16 ? NULL : plat_tex_pixels(src->tex, &ss);
+    uint16_t *sp16 = src16 ? plat_tex_pixels16(src->tex, &ss) : NULL;
     for (int j = 0; j < dh; j++) {
         int y = dy + j;
         if (y < 0 || y >= dst->height) continue;
@@ -389,7 +449,7 @@ static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
             int sx = sr.x + (int)((long)i * sr.width / dw);
             if (sx < 0 || sx >= src->width) continue;
             uint32_t *d = &dp[y * ds + x];
-            *d = blend_over(*d, sp[sy * ss + sx], opacity);
+            *d = blend_over(*d, src16 ? plat_px_from16(sp16[sy * ss + sx]) : sp[sy * ss + sx], opacity);
         }
     }
     plat_tex_dirty(dst->tex);
@@ -546,11 +606,29 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
     b->height = src->height;
     mrb_data_init(self, b, &rgss_bitmap_type);
     if (!b->tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory copying bitmap");
-    int ss, ds;
-    uint32_t *sp = pixels(src, &ss), *dp = pixels(b, &ds);
-    for (int y = 0; y < src->height; y++) memcpy(dp + y * ds, sp + y * ss, (size_t)src->width * 4);
+    int ds;
+    uint32_t *dp = pixels(b, &ds);
+    for (int y = 0; y < src->height; y++)
+        for (int x = 0; x < src->width; x++) dp[y * ds + x] = read_px(src, x, y);
     // A copied Font would otherwise be shared between the two bitmaps.
     return self;
+}
+
+// __blank?: true if every pixel is fully transparent (e.g. invisible face
+// graphics some games use only as name tags).
+static mrb_value bitmap_blank(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = self_bitmap(mrb, self);
+    for (int y = 0; y < b->height; y++)
+        for (int x = 0; x < b->width; x++)
+            if (PX_A(read_px(b, x, y))) return mrb_false_value();
+    return mrb_true_value();
+}
+
+// __bytes: memory used by the pixels (for diagnostics).
+static mrb_value bitmap_bytes(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = DATA_PTR(self);
+    if (!b || !b->tex) return mrb_fixnum_value(0);
+    return mrb_fixnum_value((mrb_int)b->width * b->height * (plat_tex_is16(b->tex) ? 2 : 4));
 }
 
 // --- Setup -----------------------------------------------------------------
@@ -576,4 +654,6 @@ void rgss_init_bitmap(mrb_state *mrb) {
     mrb_define_method(mrb, c, "radial_blur", bitmap_radial_blur, MRB_ARGS_REQ(2));
     mrb_define_method(mrb, c, "hue_change", bitmap_hue_change, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, c, "initialize_copy", bitmap_copy, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, c, "__blank?", bitmap_blank, MRB_ARGS_NONE());
+    mrb_define_method(mrb, c, "__bytes", bitmap_bytes, MRB_ARGS_NONE());
 }

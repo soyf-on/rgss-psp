@@ -16,6 +16,7 @@ def __rgss_install_psp_layout
       __psp_boot_update
     end
   end
+  __rgss_install_message_layout
   return unless defined?(Spriteset_Map) && defined?(Game_Player)
 
   Spriteset_Map.class_eval do
@@ -30,6 +31,58 @@ def __rgss_install_psp_layout
       __psp_update
       # Aim a bit above the feet: screen_y is the bottom of the sprite.
       Graphics.__camera($game_player.screen_x, $game_player.screen_y - 16)
+    end
+  end
+end
+
+# Message box on the PSP: the message window and the windows that belong to
+# it are shown bigger (full device width); text starts at the left edge when
+# the "face" graphic is invisible (some games use blank faces as name tags).
+$__rgss_blank_faces = {}
+
+def __rgss_blank_face?(name)
+  return false if name.nil? || name.empty?
+  unless $__rgss_blank_faces.key?(name)
+    b = Cache.face(name) rescue nil
+    $__rgss_blank_faces[name] = b ? b.__blank? : false
+  end
+  $__rgss_blank_faces[name]
+end
+
+def __rgss_install_message_layout
+  message_classes = %w[Window_Message Window_ChoiceList Window_NumberInput Window_KeyItem Window_FaceName]
+  message_classes.each do |name|
+    next unless Object.const_defined?(name)
+    Object.const_get(name).class_eval do
+      alias_method :__psp_msg_initialize, :initialize
+      def initialize(*args)
+        __psp_msg_initialize(*args)
+        self.__message_layer = true
+      end
+    end
+  end
+  # A1's name window draws the name with a sprite: keep it with its window.
+  if defined?(Window_FaceName) && Window_FaceName.method_defined?(:create_name_sprite)
+    Window_FaceName.class_eval do
+      alias_method :__psp_create_name_sprite, :create_name_sprite
+      def create_name_sprite(*args)
+        r = __psp_create_name_sprite(*args)
+        @name_sprite.__message_layer = true if @name_sprite
+        r
+      end
+    end
+  end
+  return unless defined?(Window_Message)
+  Window_Message.class_eval do
+    alias_method :__psp_new_line_x, :new_line_x
+    def new_line_x
+      __rgss_blank_face?($game_message.face_name) ? 0 : __psp_new_line_x
+    end
+
+    alias_method :__psp_update_placement, :update_placement
+    def update_placement
+      __psp_update_placement
+      Graphics.__message_position($game_message.position)
     end
   end
 end

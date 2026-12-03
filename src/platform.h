@@ -101,11 +101,29 @@ void plat_clip_reset(void);
 typedef struct PlatTexture PlatTexture;
 
 PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL if out of memory
+
+// 16-bit textures (half the memory) for images whose pixels are each fully
+// opaque or fully transparent: 5 bits per colour + 1 alpha bit (R in the low
+// bits, alpha in the top bit; the PSP GPU's 5551 format). plat_tex_pixels on
+// one converts it to 32-bit first, so CPU drawing code needn't care;
+// plat_tex_pixels16 gives the raw 16-bit pixels (reading/filling only).
+PlatTexture *plat_tex_create16(int w, int h);
+int plat_tex_is16(PlatTexture *t);
+uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride);
+
+static inline uint16_t plat_px_to16(uint32_t p) { // from R,G,B,A bytes
+    return (uint16_t)(((p >> 3) & 0x1F) | (((p >> 11) & 0x1F) << 5) | (((p >> 19) & 0x1F) << 10) |
+                      ((p >> 31) << 15));
+}
+static inline uint32_t plat_px_from16(uint16_t v) {
+    uint32_t r = v & 0x1F, g = (v >> 5) & 0x1F, b = (v >> 10) & 0x1F;
+    return (r << 3 | r >> 2) | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2) << 16 | (v & 0x8000 ? 0xFF000000u : 0);
+}
 void plat_tex_destroy(PlatTexture *t); // may be freed later (after the GPU is done)
 // Frees destroyed textures now if possible (between frames); for when memory
 // is needed right away.
 void plat_collect(void);
-uint32_t *plat_tex_pixels(PlatTexture *t, int *stride);
+uint32_t *plat_tex_pixels(PlatTexture *t, int *stride); // 32-bit (converts 16-bit textures)
 void plat_tex_dirty(PlatTexture *t);
 // True if `t` was modified (plat_tex_dirty) after `since` was last modified.
 // Lets caches built from a texture notice changes to it.

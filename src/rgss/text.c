@@ -3,9 +3,9 @@
 // Font object's settings (name, size, bold, colours, ...) live in Ruby
 // (ruby/font.rb) and are read here when drawing.
 //
-// Speed: a font file is read into RAM the first time it's used (FreeType
-// would otherwise read the memory stick for every glyph), and rendered glyphs
-// are cached.
+// Speed: rendered glyphs are cached, so the font file (read from the memory
+// stick by FreeType) is only touched for new characters. (Loading the whole
+// font into RAM was faster still but cost ~4 MB the PSP can't spare.)
 //
 // TODO: check RGSS's exact size/baseline metrics.
 #include "rgss.h"
@@ -30,9 +30,7 @@
 typedef struct {
     FT_Face face;
     int bold, italic;  // the file's own style
-    char path[512];
-    int in_memory;     // face re-opened from a RAM copy of the file
-    int cur_size;      // last size set with FT_Set_Pixel_Sizes
+    int cur_size;      // last size set (see face_set_size)
 } FaceEntry;
 
 static FT_Library ft;
@@ -63,40 +61,16 @@ static void load_fonts(void) {
         }
         FaceEntry *fe = &faces[face_count++];
         *fe = (FaceEntry){ f, (f->style_flags & FT_STYLE_FLAG_BOLD) != 0,
-                           (f->style_flags & FT_STYLE_FLAG_ITALIC) != 0, "", 0, 0 };
-        snprintf(fe->path, sizeof fe->path, "%s", path);
+                           (f->style_flags & FT_STYLE_FLAG_ITALIC) != 0, 0 };
     }
     closedir(dir);
 }
 
-// Switches a face to a RAM copy of its file (once, when first drawn with).
-static void face_to_memory(FaceEntry *fe) {
-    if (fe->in_memory) return;
-    fe->in_memory = 1;
-    FILE *f = fopen(fe->path, "rb");
-    if (!f) return;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    unsigned char *buf = n > 0 ? malloc((size_t)n) : NULL; // kept for the face's lifetime
-    if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n) {
-        FT_Face mem;
-        if (FT_New_Memory_Face(ft, buf, n, 0, &mem) == 0) {
-            FT_Done_Face(fe->face);
-            fe->face = mem;
-            fe->cur_size = 0;
-            buf = NULL;
-        }
-    }
-    free(buf);
-    fclose(f);
-}
-
 // RGSS draws text with Windows GDI, where a font size is the cell height:
 // usWinAscent + usWinDescent (OS/2 table), not the em size. So VL Gothic
-// "24" has 20 px glyphs. With the em rounded to whole pixels and FreeType's
-// default hinting, text_size widths and draw_text pixel extents match the
-// original engine (checked against RGSS301 under Wine).
+// "24" has ~19 px glyphs. With the em rounded to whole pixels and FreeType's
+// default hinting, text_size and draw_text match the original engine closely
+// (checked against RGSS301 under Wine, tests/text_metrics.rb).
 static long win_cell(FT_Face f, long *ascent, long *descent) {
     TT_OS2 *os2 = FT_Get_Sfnt_Table(f, FT_SFNT_OS2);
     if (os2 && os2->usWinAscent + os2->usWinDescent > 0) {
@@ -177,10 +151,7 @@ static void read_font(mrb_state *mrb, mrb_value bitmap, FontSpec *fs) {
     fs->color = *rgss_get_color(mrb, ivar(mrb, font, "@color"));
     fs->out_color = *rgss_get_color(mrb, ivar(mrb, font, "@out_color"));
     fs->fe = find_face(mrb, ivar(mrb, font, "@name"), fs->bold, fs->italic);
-    if (fs->fe) {
-        face_to_memory(fs->fe);
-        face_set_size(fs->fe, fs->size);
-    }
+    if (fs->fe) face_set_size(fs->fe, fs->size);
 }
 
 // --- Layout ----------------------------------------------------------------

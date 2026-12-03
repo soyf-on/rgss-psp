@@ -177,6 +177,14 @@ static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
     return bmp;
 }
 
+// Graphics.__message_position(pos): 0 top, 1 middle, 2 bottom.
+static mrb_value gfx_message_position(mrb_state *mrb, mrb_value self) {
+    mrb_int p;
+    mrb_get_args(mrb, "i", &p);
+    rgss_set_message_position((int)p);
+    return mrb_nil_value();
+}
+
 // Graphics.__camera(x, y): where the player is (game coordinates), for the
 // full-size map view. Called every frame by ruby/psp_layout.rb.
 static mrb_value gfx_camera(mrb_state *mrb, mrb_value self) {
@@ -247,6 +255,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "snap_to_bitmap", gfx_snap_to_bitmap, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "play_movie", gfx_play_movie, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "__camera", gfx_camera, MRB_ARGS_REQ(2));
+    mrb_define_module_function(mrb, m, "__message_position", gfx_message_position, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));

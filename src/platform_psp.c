@@ -70,7 +70,8 @@ typedef struct { float u, v; float x, y, z; } TexVertex;
 
 struct PlatTexture {
     int w, h, stride;
-    uint32_t *px;
+    uint32_t *px;     // 32-bit pixels, or NULL for a 16-bit texture
+    uint16_t *px16;   // 16-bit (5551) pixels
     int dirty;
     unsigned long version; // bumped by plat_tex_dirty (global order)
 };
@@ -291,8 +292,37 @@ void plat_clip_reset(void) {
     sceGuScissor(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H);
 }
 
+static int tex_bytes(PlatTexture *t) { return t->stride * t->h * (t->px ? 4 : 2); }
+static void *tex_mem(PlatTexture *t) { return t->px ? (void *)t->px : (void *)t->px16; }
+
+PlatTexture *plat_tex_create16(int w, int h) {
+    PlatTexture *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    t->w = w;
+    t->h = h;
+    t->stride = (w + 15) & ~15;
+    size_t size = (size_t)t->stride * h * 2;
+    t->px16 = memalign(16, size);
+    if (!t->px16) {
+        free(t);
+        return NULL;
+    }
+    memset(t->px16, 0, size);
+    t->dirty = 1;
+    return t;
+}
+
+int plat_tex_is16(PlatTexture *t) { return t->px == NULL; }
+
+uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride) {
+    if (stride) *stride = t->stride;
+    return t->px16;
+}
+
 PlatTexture *plat_tex_create(int w, int h) {
-    PlatTexture *t = malloc(sizeof *t);
+    PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
@@ -314,7 +344,7 @@ PlatTexture *plat_tex_create(int w, int h) {
 // The GPU may still read a texture from the frame being built or drawn, and
 // waiting for it (sceGuSync) mid-frame would deadlock. So textures are freed
 // later, once the GPU has finished (free_deferred), not immediately.
-typedef struct Deferred { struct Deferred *next; uint32_t *px; PlatTexture *t; } Deferred;
+typedef struct Deferred { struct Deferred *next; void *px; PlatTexture *t; } Deferred;
 static Deferred *deferred_list;
 
 static void free_deferred(void) {
@@ -322,7 +352,7 @@ static void free_deferred(void) {
         Deferred *d = deferred_list;
         deferred_list = d->next;
         free(d->px);
-        free(d->t);
+        free(d->t); // NULL for a converted texture's old 16-bit pixels
         free(d);
     }
 }
@@ -331,10 +361,10 @@ void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
     Deferred *d = malloc(sizeof *d);
     if (!d) { // can't queue it: only safe to free right away between frames
-        if (!in_frame) { sceGuSync(0, 0); free(t->px); free(t); }
+        if (!in_frame) { sceGuSync(0, 0); free(tex_mem(t)); free(t); }
         return;
     }
-    *d = (Deferred){ deferred_list, t->px, t };
+    *d = (Deferred){ deferred_list, tex_mem(t), t };
     deferred_list = d;
 }
 
@@ -345,6 +375,20 @@ void plat_collect(void) {
 }
 
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
+    if (!t->px) { // 16-bit: convert to 32-bit for CPU drawing
+        uint32_t *px = memalign(16, (size_t)t->stride * t->h * 4);
+        if (px) {
+            for (long i = 0; i < (long)t->stride * t->h; i++) px[i] = plat_px_from16(t->px16[i]);
+            Deferred *d = malloc(sizeof *d); // the GPU may still read the old pixels
+            if (d) {
+                *d = (Deferred){ deferred_list, t->px16, NULL };
+                deferred_list = d;
+            }
+            t->px = px;
+            t->px16 = NULL;
+            t->dirty = 1;
+        }
+    }
     if (stride) *stride = t->stride;
     return t->px;
 }
@@ -384,13 +428,13 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     plat_draw_count++;
     if (t->dirty) {
         // Pixels were written through the CPU cache; push them to RAM where the GPU reads.
-        sceKernelDcacheWritebackRange(t->px, t->stride * t->h * 4);
+        sceKernelDcacheWritebackRange(tex_mem(t), tex_bytes(t));
         sceGuTexFlush();
         t->dirty = 0;
     }
 
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, 0);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuColor(((unsigned)d->alpha << 24) | 0xFFFFFF);
@@ -409,8 +453,11 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
         for (int x0 = 0; x0 < d->sw; x0 += SLICE_W) {
             int sw = d->sw - x0 < SLICE_W ? d->sw - x0 : SLICE_W;
             int tx = d->sx + x0, ty = d->sy + y0;
-            int bx = tx & ~3; // texture addresses must be 16-byte aligned
-            sceGuTexImage(0, 128, SLICE_H, t->stride, t->px + ty * t->stride + bx);
+            // Texture addresses must be 16-byte aligned (4 pixels at 32-bit, 8 at 16-bit).
+            int bx = t->px ? tx & ~3 : tx & ~7;
+            const void *base = t->px ? (const void *)(t->px + ty * t->stride + bx)
+                                     : (const void *)(t->px16 + ty * t->stride + bx);
+            sceGuTexImage(0, 128, SLICE_H, t->stride, base);
 
             float u0 = (float)(tx - bx), u1 = u0 + sw;
             float dx0, dx1;
@@ -448,16 +495,16 @@ void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alp
         return;
     }
     if (t->dirty) {
-        sceKernelDcacheWritebackRange(t->px, t->stride * t->h * 4);
+        sceKernelDcacheWritebackRange(tex_mem(t), tex_bytes(t));
         sceGuTexFlush();
         t->dirty = 0;
     }
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, 0);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-    sceGuTexImage(0, 512, 512, t->stride, t->px);
+    sceGuTexImage(0, 512, 512, t->stride, tex_mem(t));
     sceGuColor(((unsigned)alpha << 24) | 0xFFFFFF);
     set_blend(blend);
     // One GU_SPRITES draw per chunk of quads (2 vertices each).
