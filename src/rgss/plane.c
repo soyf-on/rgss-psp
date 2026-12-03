@@ -42,6 +42,7 @@ static mrb_value plane_init(mrb_state *mrb, mrb_value self) {
     mrb_get_args(mrb, "|o", &viewport);
     Plane *p = mrb_calloc(mrb, 1, sizeof *p);
     p->base.viewport = rgss_get_viewport(mrb, viewport);
+    p->base.layer = LAYER_PLANE;
     p->visible = 1;
     p->opacity = 255;
     p->zoom_x = p->zoom_y = 1.0;
@@ -152,6 +153,7 @@ static void draw_plane(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     if (!p->visible || !b || !b->tex || p->opacity == 0 || p->zoom_x <= 0 || p->zoom_y <= 0) return;
     RRect area;
     rgss_viewport_area(p->base.viewport, &area);
+    if (!p->base.viewport) rgss_visible_area(&area); // covers whatever is on screen in this layout
     float tw = (float)(b->width * p->zoom_x), th = (float)(b->height * p->zoom_y);
     if (tw < 1 || th < 1) return;
     // Screen position of a tile's corner: area origin shifted back by ox/oy (+ viewport scroll).

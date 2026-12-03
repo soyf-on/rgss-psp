@@ -37,6 +37,7 @@ def __rgss_boot
     _id, name, data = script
     code = Zlib::Inflate.inflate(data)
     script[3] = code
+    __rgss_install_psp_layout if name.to_s == "Main" # just before the game starts
     __rgss_eval_script(code, name.to_s)
   end
 end

@@ -10,12 +10,18 @@
 #define PLAT_SCREEN_H 272
 
 // The game screen: what the game draws on (Graphics.width/height, e.g.
-// 544x416 or 640x480). Frames are rendered at this size and then fitted onto
-// the device screen. Max 640x480.
+// 544x416 or 640x480). Max 640x480. Drawing goes straight to the device
+// screen through a transform (see plat_set_transform), so different parts of
+// the game can be shown at different scales.
 #define PLAT_GAME_MAX_W 640
 #define PLAT_GAME_MAX_H 480
 extern int plat_game_w, plat_game_h;
 void plat_set_game_size(int w, int h);
+
+// Every drawing call's coordinates (and clip rects) are mapped to the device
+// screen as device = game * scale + offset. Shrinking (scale < 1) uses smooth
+// filtering.
+void plat_set_transform(float scale, float off_x, float off_y);
 
 // Button bits returned by plat_buttons(). On desktop, keys are mapped to these.
 enum {
@@ -49,14 +55,15 @@ unsigned plat_buttons(void);
 void plat_begin_frame(unsigned clear_argb);
 void plat_end_frame(void);
 
-// Copies the last finished frame (plat_game_w x plat_game_h, the game screen)
-// into dst, in the texture pixel format below, alpha 255.
+// Copies the last finished frame (the device screen, PLAT_SCREEN_W x
+// PLAT_SCREEN_H) into dst, in the texture pixel format below, alpha 255.
 void plat_snapshot(uint32_t *dst, int dst_stride);
 
 // Colours passed as `unsigned` are 0xAARRGGBB.
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb);
 
-// Restricts drawing to a rectangle (for viewports). plat_clip_reset() = whole game screen.
+// Restricts drawing to a rectangle (for viewports), in transformed coordinates.
+// plat_clip_reset() = whole device screen.
 void plat_clip(int x, int y, int w, int h);
 void plat_clip_reset(void);
 
@@ -72,6 +79,9 @@ PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL i
 void plat_tex_destroy(PlatTexture *t);
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride);
 void plat_tex_dirty(PlatTexture *t);
+// True if `t` was modified (plat_tex_dirty) after `since` was last modified.
+// Lets caches built from a texture notice changes to it.
+int plat_tex_is_dirty_since(PlatTexture *t, PlatTexture *since);
 
 enum { PLAT_BLEND_NORMAL = 0, PLAT_BLEND_ADD = 1, PLAT_BLEND_SUB = 2 };
 

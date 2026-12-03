@@ -1,4 +1,9 @@
 // The draw list shared by all on-screen objects, and the z-sorted renderer.
+//
+// Screen layout on the 480x272 device screen (games draw on e.g. 640x480):
+// the map viewport (marked LAYER_MAP by ruby/psp_layout.rb) is drawn at full
+// size, scrolled so the player stays in view; planes follow it (fog etc.);
+// everything else (windows, pictures, menus, battles) is shrunk evenly to fit.
 #include "rgss.h"
 
 #include <stdlib.h>
@@ -28,6 +33,42 @@ static int cmp_drawables(const void *a, const void *b) {
     return x->id < y->id ? -1 : x->id > y->id;
 }
 
+static int cam_x, cam_y; // top-left of the full-size map view, in game coordinates
+
+void rgss_set_camera(int x, int y) {
+    int vw = PLAT_SCREEN_W, vh = PLAT_SCREEN_H;
+    cam_x = plat_game_w > vw ? clamp_int(x - vw / 2, 0, plat_game_w - vw) : (plat_game_w - vw) / 2;
+    cam_y = plat_game_h > vh ? clamp_int(y - vh / 2, 0, plat_game_h - vh) : (plat_game_h - vh) / 2;
+}
+
+// The current transform, mirrored here so rgss_visible_area can invert it.
+static float cur_scale = 1, cur_x = 0, cur_y = 0;
+
+static void set_transform(float scale, float x, float y) {
+    cur_scale = scale;
+    cur_x = x;
+    cur_y = y;
+    plat_set_transform(scale, x, y);
+}
+
+void rgss_device_transform(void) { set_transform(1, 0, 0); }
+
+// Whole game screen shrunk evenly to fit, centred.
+static void ui_transform(void) {
+    float sx = (float)PLAT_SCREEN_W / plat_game_w, sy = (float)PLAT_SCREEN_H / plat_game_h;
+    float s = sx < sy ? sx : sy;
+    if (s > 1) s = 1;
+    set_transform(s, (PLAT_SCREEN_W - plat_game_w * s) / 2, (PLAT_SCREEN_H - plat_game_h * s) / 2);
+}
+
+static void map_transform(void) { set_transform(1, (float)-cam_x, (float)-cam_y); }
+
+void rgss_visible_area(RRect *out) {
+    int x0 = (int)((0 - cur_x) / cur_scale) - 1, y0 = (int)((0 - cur_y) / cur_scale) - 1;
+    int x1 = (int)((PLAT_SCREEN_W - cur_x) / cur_scale) + 2, y1 = (int)((PLAT_SCREEN_H - cur_y) / cur_scale) + 2;
+    *out = (RRect){ x0, y0, x1 - x0, y1 - y0 };
+}
+
 // Draws every drawable whose viewport is `vp`, sorted, shifted by (off_x, off_y).
 // Viewports call this for their children; Graphics.update calls it with NULL.
 void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
@@ -43,12 +84,27 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
     for (Drawable *d = all; d; d = d->next)
         if (d->viewport == vp) order[i++] = d;
     qsort(order, n, sizeof *order, cmp_drawables);
-    for (i = 0; i < n; i++) order[i]->draw(mrb, order[i], off_x, off_y);
+    if (vp == NULL) {
+        // Top level: each object gets its layout transform (children of a
+        // viewport inherit the viewport's).
+        int map_active = 0;
+        for (i = 0; i < n; i++)
+            if (order[i]->layer == LAYER_MAP) map_active = 1;
+        for (i = 0; i < n; i++) {
+            int layer = order[i]->layer;
+            if (map_active && (layer == LAYER_MAP || layer == LAYER_PLANE)) map_transform();
+            else ui_transform();
+            order[i]->draw(mrb, order[i], off_x, off_y);
+        }
+    } else {
+        for (i = 0; i < n; i++) order[i]->draw(mrb, order[i], off_x, off_y);
+    }
     if (order != stack_buf) free(order);
 }
 
 void rgss_render_all(mrb_state *mrb) {
     rgss_render_group(mrb, NULL, 0, 0);
+    rgss_device_transform();
 }
 
 // --- Clip stack ------------------------------------------------------------

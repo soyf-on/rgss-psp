@@ -17,8 +17,10 @@ static int brightness = 255;
 static PlatTexture *frozen_tex;
 static int frozen;
 
+// The frozen image is a copy of the device screen, drawn back unscaled.
 static void draw_frozen(int alpha) {
-    PlatDraw d = { 0, 0, plat_game_w, plat_game_h, 0, 0, plat_game_w, plat_game_h,
+    rgss_device_transform();
+    PlatDraw d = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H,
                    (unsigned char)alpha, PLAT_BLEND_NORMAL, 0 };
     plat_draw_tex(frozen_tex, &d);
 }
@@ -34,8 +36,9 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
         rgss_render_all(mrb);
         if (frozen_alpha > 0) draw_frozen(frozen_alpha);
     }
+    rgss_device_transform();
     if (brightness < 255)
-        plat_fill_rect(0, 0, plat_game_w, plat_game_h, (unsigned)(255 - brightness) << 24);
+        plat_fill_rect(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, (unsigned)(255 - brightness) << 24);
     plat_end_frame();
     frame_count++;
     if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
@@ -80,7 +83,7 @@ static mrb_value gfx_fadein(mrb_state *mrb, mrb_value self) {
 }
 
 static mrb_value gfx_freeze(mrb_state *mrb, mrb_value self) {
-    if (!frozen_tex) frozen_tex = plat_tex_create(plat_game_w, plat_game_h);
+    if (!frozen_tex) frozen_tex = plat_tex_create(PLAT_SCREEN_W, PLAT_SCREEN_H);
     if (!frozen_tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory (Graphics.freeze)");
     int stride;
     uint32_t *px = plat_tex_pixels(frozen_tex, &stride); // sets stride: keep separate
@@ -103,16 +106,30 @@ static mrb_value gfx_transition(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
-// snap_to_bitmap -> a new Bitmap with what's currently on screen.
+// snap_to_bitmap -> a new game-screen-sized Bitmap with what's on screen
+// (the device screen stretched back up; games use it blurred, as a background).
 static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
+    static uint32_t dev[PLAT_SCREEN_W * PLAT_SCREEN_H];
+    plat_snapshot(dev, PLAT_SCREEN_W);
     mrb_value args[2] = { mrb_fixnum_value(plat_game_w), mrb_fixnum_value(plat_game_h) };
     mrb_value bmp = mrb_obj_new(mrb, mrb_class_get(mrb, "Bitmap"), 2, args);
     Bitmap *b = rgss_get_bitmap(mrb, bmp, 0);
     int stride;
     uint32_t *px = plat_tex_pixels(b->tex, &stride);
-    plat_snapshot(px, stride);
+    for (int y = 0; y < plat_game_h; y++)
+        for (int x = 0; x < plat_game_w; x++)
+            px[y * stride + x] = dev[(y * PLAT_SCREEN_H / plat_game_h) * PLAT_SCREEN_W + x * PLAT_SCREEN_W / plat_game_w];
     plat_tex_dirty(b->tex);
     return bmp;
+}
+
+// Graphics.__camera(x, y): where the player is (game coordinates), for the
+// full-size map view. Called every frame by ruby/psp_layout.rb.
+static mrb_value gfx_camera(mrb_state *mrb, mrb_value self) {
+    mrb_int x, y;
+    mrb_get_args(mrb, "ii", &x, &y);
+    rgss_set_camera((int)x, (int)y);
+    return mrb_nil_value();
 }
 static mrb_value gfx_frame_reset(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
 
@@ -175,6 +192,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "transition", gfx_transition, MRB_ARGS_OPT(3));
     mrb_define_module_function(mrb, m, "snap_to_bitmap", gfx_snap_to_bitmap, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "play_movie", gfx_play_movie, MRB_ARGS_REQ(1));
+    mrb_define_module_function(mrb, m, "__camera", gfx_camera, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));

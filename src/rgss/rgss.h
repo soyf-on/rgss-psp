@@ -68,6 +68,10 @@ struct Drawable {
     unsigned id;           // creation order
     int z;
     Viewport *viewport;    // NULL = directly on screen
+    // Screen layout (see drawable.c): LAYER_MAP = the map viewport (shown at
+    // full size around the player); LAYER_PLANE = a plane, which follows the
+    // map when there is one (fog, parallax); 0 = everything else (shrunk).
+    unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
 };
@@ -75,6 +79,18 @@ struct Drawable {
 // Call once when the object is created / disposed (or freed).
 void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int));
 void drawable_unlink(Drawable *d);
+
+enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2 };
+
+// Focus point (usually the player) in game screen coordinates; the full-size
+// map view is centred on it as far as the map allows.
+void rgss_set_camera(int x, int y);
+// Drawing transform for full-screen effects (brightness, frozen image): the
+// whole device screen, unscaled.
+void rgss_device_transform(void);
+// The part of the game screen that's on the device screen under the current
+// transform (game coordinates; may extend past the game screen's edges).
+void rgss_visible_area(RRect *out);
 
 // Draws everything; called by Graphics.update.
 void rgss_render_all(mrb_state *mrb);

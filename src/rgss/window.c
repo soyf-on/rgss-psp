@@ -5,6 +5,10 @@
 //   (64,96) 64x32  text colour swatches (read by scripts with get_pixel)
 // The contents bitmap is drawn inside the padding, scrolled by ox/oy.
 //
+// The background + frame (and the cursor) are composed on the CPU into cached
+// images and drawn as one texture each: fewer draw calls on the PSP, and no
+// seams between pieces when the window is shown scaled.
+//
 // Not implemented yet: tone (background tint).
 #include "rgss.h"
 
@@ -25,13 +29,28 @@ typedef struct {
     int opacity, back_opacity, contents_opacity, openness;
     int active, visible, arrows_visible, pause;
     int anim; // frames counted by #update, drives cursor blink and pause sign
+
+    // Cached images and what they were built from.
+    PlatTexture *bg_cache;
+    Bitmap *bg_skin;
+    int bg_w, bg_h, bg_back_opacity;
+    PlatTexture *cur_cache;
+    Bitmap *cur_skin;
+    int cur_w, cur_h;
 } Window;
 
 static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static void free_caches(Window *w) {
+    if (w->bg_cache) plat_tex_destroy(w->bg_cache);
+    if (w->cur_cache) plat_tex_destroy(w->cur_cache);
+    w->bg_cache = w->cur_cache = NULL;
+}
+
 static void window_free(mrb_state *mrb, void *p) {
     Window *w = p;
     if (!w->disposed) drawable_unlink(&w->base);
+    free_caches(w);
     mrb_free(mrb, w);
 }
 
@@ -88,6 +107,7 @@ static mrb_value window_dispose(mrb_state *mrb, mrb_value self) {
     if (w && !w->disposed) {
         w->disposed = 1;
         drawable_unlink(&w->base);
+        free_caches(w);
     }
     return mrb_nil_value();
 }
@@ -221,24 +241,110 @@ static void blit(Bitmap *b, int sx, int sy, int sw, int sh, float dx, float dy, 
     plat_draw_tex(b->tex, &d);
 }
 
-// Draws a source rect with fixed-size corners (c px) and stretched edges/centre.
-static void nine_slice(Bitmap *b, int sx, int sy, int sw, int sh, int c,
-                       int dx, int dy, int dw, int dh, int alpha, int draw_center) {
-    if (dw < 2 * c || dh < 2 * c) { // too small for corners: just stretch
-        blit(b, sx, sy, sw, sh, dx, dy, dw, dh, alpha);
+// CPU compositing into a cache image: copies src rect (sx,sy,sw,sh) of the
+// skin onto dst at (dx,dy) scaled to dw x dh, blended over what's there.
+// `smooth` uses bilinear sampling (for the stretched background gradient).
+static void cpu_blit(const uint32_t *src, int ss, int sx, int sy, int sw, int sh,
+                     uint32_t *dst, int ds, int dst_w, int dst_h,
+                     int dx, int dy, int dw, int dh, int opacity, int smooth) {
+    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
+    for (int j = 0; j < dh; j++) {
+        int y = dy + j;
+        if (y < 0 || y >= dst_h) continue;
+        for (int i = 0; i < dw; i++) {
+            int x = dx + i;
+            if (x < 0 || x >= dst_w) continue;
+            uint32_t p;
+            if (smooth && (dw != sw || dh != sh)) {
+                float fx = (i + 0.5f) * sw / dw - 0.5f, fy = (j + 0.5f) * sh / dh - 0.5f;
+                int x0 = (int)fx, y0 = (int)fy;
+                if (fx < 0) { fx = 0; x0 = 0; }
+                if (fy < 0) { fy = 0; y0 = 0; }
+                int x1 = x0 + 1 < sw ? x0 + 1 : x0, y1 = y0 + 1 < sh ? y0 + 1 : y0;
+                float ax = fx - x0, ay = fy - y0;
+                uint32_t a = src[(sy + y0) * ss + sx + x0], b = src[(sy + y0) * ss + sx + x1];
+                uint32_t c = src[(sy + y1) * ss + sx + x0], d = src[(sy + y1) * ss + sx + x1];
+#define LERP2(sh_) (int)(((((a >> sh_) & 0xFF) * (1 - ax) + ((b >> sh_) & 0xFF) * ax) * (1 - ay) + \
+                          (((c >> sh_) & 0xFF) * (1 - ax) + ((d >> sh_) & 0xFF) * ax) * ay) + 0.5f)
+                p = PX(LERP2(0), LERP2(8), LERP2(16), LERP2(24));
+#undef LERP2
+            } else {
+                p = src[(sy + j * sh / dh) * ss + sx + i * sw / dw];
+            }
+            dst[y * ds + x] = blend_over(dst[y * ds + x], p, opacity);
+        }
+    }
+}
+
+// Nine-slice from the skin into a cache image (c px corners, stretched edges).
+static void cpu_nine_slice(const uint32_t *src, int ss, int sx, int sy, int sw, int sh, int c,
+                           uint32_t *dst, int ds, int w, int h, int draw_center) {
+    if (w < 2 * c || h < 2 * c) {
+        cpu_blit(src, ss, sx, sy, sw, sh, dst, ds, w, h, 0, 0, w, h, 255, 0);
         return;
     }
-    int ms = sw - 2 * c, mh = sh - 2 * c; // middle size in source
-    int dm = dw - 2 * c, dhm = dh - 2 * c; // middle size on screen
-    blit(b, sx, sy, c, c, dx, dy, c, c, alpha);
-    blit(b, sx + sw - c, sy, c, c, dx + dw - c, dy, c, c, alpha);
-    blit(b, sx, sy + sh - c, c, c, dx, dy + dh - c, c, c, alpha);
-    blit(b, sx + sw - c, sy + sh - c, c, c, dx + dw - c, dy + dh - c, c, c, alpha);
-    blit(b, sx + c, sy, ms, c, dx + c, dy, dm, c, alpha);
-    blit(b, sx + c, sy + sh - c, ms, c, dx + c, dy + dh - c, dm, c, alpha);
-    blit(b, sx, sy + c, c, mh, dx, dy + c, c, dhm, alpha);
-    blit(b, sx + sw - c, sy + c, c, mh, dx + dw - c, dy + c, c, dhm, alpha);
-    if (draw_center) blit(b, sx + c, sy + c, ms, mh, dx + c, dy + c, dm, dhm, alpha);
+    int ms = sw - 2 * c, mh = sh - 2 * c, dm = w - 2 * c, dhm = h - 2 * c;
+    cpu_blit(src, ss, sx, sy, c, c, dst, ds, w, h, 0, 0, c, c, 255, 0);
+    cpu_blit(src, ss, sx + sw - c, sy, c, c, dst, ds, w, h, w - c, 0, c, c, 255, 0);
+    cpu_blit(src, ss, sx, sy + sh - c, c, c, dst, ds, w, h, 0, h - c, c, c, 255, 0);
+    cpu_blit(src, ss, sx + sw - c, sy + sh - c, c, c, dst, ds, w, h, w - c, h - c, c, c, 255, 0);
+    cpu_blit(src, ss, sx + c, sy, ms, c, dst, ds, w, h, c, 0, dm, c, 255, 0);
+    cpu_blit(src, ss, sx + c, sy + sh - c, ms, c, dst, ds, w, h, c, h - c, dm, c, 255, 0);
+    cpu_blit(src, ss, sx, sy + c, c, mh, dst, ds, w, h, 0, c, c, dhm, 255, 0);
+    cpu_blit(src, ss, sx + sw - c, sy + c, c, mh, dst, ds, w, h, w - c, c, c, dhm, 255, 0);
+    if (draw_center) cpu_blit(src, ss, sx + c, sy + c, ms, mh, dst, ds, w, h, c, c, dm, dhm, 255, 0);
+}
+
+// (Re)builds the background+frame image if the size, skin or back_opacity changed.
+static PlatTexture *background_image(Window *w, Bitmap *skin) {
+    if (w->bg_cache && w->bg_skin == skin && w->bg_w == w->width && w->bg_h == w->height &&
+        w->bg_back_opacity == w->back_opacity && !plat_tex_is_dirty_since(skin->tex, w->bg_cache))
+        return w->bg_cache;
+    if (w->bg_cache) plat_tex_destroy(w->bg_cache);
+    w->bg_cache = plat_tex_create(w->width, w->height);
+    if (!w->bg_cache) return NULL;
+    w->bg_skin = skin;
+    w->bg_w = w->width;
+    w->bg_h = w->height;
+    w->bg_back_opacity = w->back_opacity;
+    int ss, ds;
+    const uint32_t *src = plat_tex_pixels(skin->tex, &ss);
+    uint32_t *dst = plat_tex_pixels(w->bg_cache, &ds);
+    int bw = w->width - 4, bh = w->height - 4;
+    if (bw > 0 && bh > 0 && w->back_opacity > 0) {
+        // Background inset 2px under the frame: stretched base + tiled pattern.
+        cpu_blit(src, ss, 0, 0, 64, 64, dst + 2 * ds + 2, ds, bw, bh, 0, 0, bw, bh, w->back_opacity, 1);
+        for (int ty = 0; ty < bh; ty += 64)
+            for (int tx = 0; tx < bw; tx += 64)
+                cpu_blit(src, ss, 0, 64, 64, 64, dst + 2 * ds + 2, ds, bw, bh, tx, ty, 64, 64, w->back_opacity, 0);
+    }
+    cpu_nine_slice(src, ss, 64, 0, 64, 64, 16, dst, ds, w->width, w->height, 0);
+    plat_tex_dirty(w->bg_cache);
+    return w->bg_cache;
+}
+
+static PlatTexture *cursor_image(Window *w, Bitmap *skin, int cw, int ch) {
+    if (w->cur_cache && w->cur_skin == skin && w->cur_w == cw && w->cur_h == ch &&
+        !plat_tex_is_dirty_since(skin->tex, w->cur_cache))
+        return w->cur_cache;
+    if (w->cur_cache) plat_tex_destroy(w->cur_cache);
+    w->cur_cache = plat_tex_create(cw, ch);
+    if (!w->cur_cache) return NULL;
+    w->cur_skin = skin;
+    w->cur_w = cw;
+    w->cur_h = ch;
+    int ss, ds;
+    const uint32_t *src = plat_tex_pixels(skin->tex, &ss);
+    uint32_t *dst = plat_tex_pixels(w->cur_cache, &ds);
+    cpu_nine_slice(src, ss, 64, 64, 32, 32, 8, dst, ds, cw, ch, 1);
+    plat_tex_dirty(w->cur_cache);
+    return w->cur_cache;
+}
+
+static void draw_image(PlatTexture *t, int w, int h, float dx, float dy, float dw, float dh, int alpha) {
+    if (!t || alpha <= 0 || dw <= 0 || dh <= 0) return;
+    PlatDraw d = { 0, 0, w, h, dx, dy, dw, dh, (unsigned char)clamp_int(alpha, 0, 255), PLAT_BLEND_NORMAL, 0 };
+    plat_draw_tex(t, &d);
 }
 
 static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
@@ -251,20 +357,8 @@ static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     int wh = w->height * w->openness / 255;
     int wy = off_y + w->y + (w->height - wh) / 2;
 
-    if (skin && wh > 0) {
-        // Background: stretched base + tiled pattern, inset 2px under the frame.
-        int bx = wx + 2, by = wy + 2, bw = w->width - 4, bh = wh - 4;
-        int back = w->opacity * w->back_opacity / 255;
-        if (bw > 0 && bh > 0 && back > 0) {
-            blit(skin, 0, 0, 64, 64, bx, by, bw, bh, back);
-            rgss_clip_push(bx, by, bw, bh);
-            for (int ty = 0; ty < bh; ty += 64)
-                for (int tx = 0; tx < bw; tx += 64)
-                    blit(skin, 0, 64, 64, 64, bx + tx, by + ty, 64, 64, back);
-            rgss_clip_pop();
-        }
-        nine_slice(skin, 64, 0, 64, 64, 16, wx, wy, w->width, wh, w->opacity, 0);
-    }
+    if (skin && wh > 0)
+        draw_image(background_image(w, skin), w->width, w->height, wx, wy, w->width, wh, w->opacity);
     if (w->openness < 255) return; // contents only show when fully open
 
     int cx = wx + w->padding, cy = wy + w->padding;
@@ -281,8 +375,8 @@ static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
             alpha = 255 - (t < 20 ? t : 40 - t) * 6;
         }
         alpha = alpha * w->contents_opacity / 255;
-        nine_slice(skin, 64, 64, 32, 32, 8, cx + cr->x - w->ox, cy + cr->y - w->oy,
-                   cr->width, cr->height, alpha, 1);
+        draw_image(cursor_image(w, skin, cr->width, cr->height), cr->width, cr->height,
+                   cx + cr->x - w->ox, cy + cr->y - w->oy, cr->width, cr->height, alpha);
     }
     Bitmap *c = w->contents;
     if (c && c->tex)

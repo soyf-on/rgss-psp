@@ -18,6 +18,7 @@ set(RUBY_SETUP
   ${CMAKE_SOURCE_DIR}/ruby/file.rb
   ${CMAKE_SOURCE_DIR}/ruby/rpg.rb
   ${CMAKE_SOURCE_DIR}/ruby/audio.rb
+  ${CMAKE_SOURCE_DIR}/ruby/psp_layout.rb
   ${CMAKE_SOURCE_DIR}/ruby/boot.rb
 )
 add_custom_command(

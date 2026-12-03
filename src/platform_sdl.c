@@ -1,7 +1,7 @@
 // Desktop implementation of platform.h using SDL2, for fast testing on a PC.
-// Each frame is drawn into a texture the size of the game screen, fitted onto
-// a 480x272 texture (the PSP screen) like the PSP build does, which is then
-// shown scaled up by whole numbers in the window.
+// Each frame is drawn into a 480x272 texture (the PSP screen) through the same
+// transform as the PSP build, then shown scaled up by whole numbers in the
+// window.
 //
 // Developer options (environment variables):
 //   RGSS_SHOT=out.png [RGSS_SHOT_FRAME=n]  save frame n (default 120) and quit
@@ -24,9 +24,9 @@ static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
 static Uint64 next_frame;
-static SDL_Texture *game;   // render target: the game screen
-static SDL_Texture *device; // the PSP screen the game screen is fitted onto
+static SDL_Texture *device; // render target: the PSP screen
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
+static float tf_scale = 1, tf_x = 0, tf_y = 0; // see plat_set_transform
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 static long shot_frames[64], frame_no;
@@ -37,6 +37,7 @@ struct PlatTexture {
     uint32_t *px;
     SDL_Texture *tex;
     int dirty;
+    unsigned long version; // bumped by plat_tex_dirty (global order)
 };
 
 int plat_init(void) {
@@ -62,7 +63,6 @@ int plat_init(void) {
         return -1;
     }
     SDL_SetTextureScaleMode(device, SDL_ScaleModeNearest); // crisp PSP pixels in the window
-    plat_set_game_size(plat_game_w, plat_game_h);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     blend_add = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
                                            SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
@@ -113,71 +113,48 @@ void plat_poll(void) {
 unsigned plat_buttons(void) { return buttons; }
 
 void plat_begin_frame(unsigned c) {
-    SDL_SetRenderTarget(renderer, game);
+    SDL_SetRenderTarget(renderer, device);
     SDL_RenderSetClipRect(renderer, NULL);
     SDL_SetRenderDrawColor(renderer, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, 0xFF);
     SDL_RenderClear(renderer);
 }
 
 void plat_set_game_size(int w, int h) {
-    if (game) SDL_DestroyTexture(game);
     plat_game_w = w;
     plat_game_h = h;
-    game = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, w, h);
-    SDL_SetTextureScaleMode(game, SDL_ScaleModeLinear); // smooth when shrinking
 }
 
-// Reads the current render target (the game screen just drawn) into dst.
-static void read_target(uint32_t *dst, int w, int h) {
-    SDL_Rect r = { 0, 0, w, h };
-    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, dst, w * 4) != 0)
-        fprintf(stderr, "read pixels: %s\n", SDL_GetError());
+void plat_set_transform(float scale, float off_x, float off_y) {
+    tf_scale = scale;
+    tf_x = off_x;
+    tf_y = off_y;
 }
 
-static uint32_t last_frame[PLAT_GAME_MAX_W * PLAT_GAME_MAX_H]; // last game screen
-static int last_w, last_h;
+static uint32_t last_frame[PLAT_SCREEN_W * PLAT_SCREEN_H]; // last device frame
 
 void plat_snapshot(uint32_t *dst, int dst_stride) {
-    for (int y = 0; y < plat_game_h; y++)
-        for (int x = 0; x < plat_game_w; x++) {
-            uint32_t p = (x < last_w && y < last_h) ? last_frame[y * last_w + x] : 0;
-            dst[y * dst_stride + x] = p | 0xFF000000;
-        }
-}
-
-// Where the game screen goes on the device screen: shrunk evenly to fit,
-// centred (black bars on the sides or top/bottom).
-static SDL_FRect fit_rect(void) {
-    float sx = (float)PLAT_SCREEN_W / plat_game_w, sy = (float)PLAT_SCREEN_H / plat_game_h;
-    float s = sx < sy ? sx : sy;
-    float w = plat_game_w * s, h = plat_game_h * s;
-    return (SDL_FRect){ (PLAT_SCREEN_W - w) / 2, (PLAT_SCREEN_H - h) / 2, w, h };
+    for (int y = 0; y < PLAT_SCREEN_H; y++)
+        for (int x = 0; x < PLAT_SCREEN_W; x++)
+            dst[y * dst_stride + x] = last_frame[y * PLAT_SCREEN_W + x] | 0xFF000000;
 }
 
 void plat_end_frame(void) {
     // Keep a copy of every frame for plat_snapshot (and screenshots).
-    read_target(last_frame, plat_game_w, plat_game_h);
-    last_w = plat_game_w;
-    last_h = plat_game_h;
+    SDL_Rect all = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
+    if (SDL_RenderReadPixels(renderer, &all, SDL_PIXELFORMAT_ABGR8888, last_frame, PLAT_SCREEN_W * 4) != 0)
+        fprintf(stderr, "read pixels: %s\n", SDL_GetError());
     if (shot_path) {
         frame_no++;
         for (int i = 0; i < nshots; i++) {
             if (shot_frames[i] != frame_no) continue;
             char name[512];
             snprintf(name, sizeof name, shot_path, (int)frame_no); // path may contain %d
-            stbi_write_png(name, last_w, last_h, 4, last_frame, last_w * 4); // full game screen
+            stbi_write_png(name, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, last_frame, PLAT_SCREEN_W * 4);
             if (i == nshots - 1) running = 0;
         }
     }
 
-    // Fit the game screen onto the device screen...
-    SDL_SetRenderTarget(renderer, device);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
-    SDL_FRect fit = fit_rect();
-    SDL_RenderCopyF(renderer, game, NULL, &fit);
-
-    // ...and show that in the window, scaled by the largest whole number.
+    // Show the device screen in the window, scaled by the largest whole number.
     SDL_SetRenderTarget(renderer, NULL);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
@@ -204,11 +181,16 @@ void plat_end_frame(void) {
 
 void plat_fill_rect(int x, int y, int w, int h, unsigned c) {
     SDL_SetRenderDrawColor(renderer, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, c >> 24);
-    SDL_Rect r = { x, y, w, h };
-    SDL_RenderFillRect(renderer, &r);
+    SDL_FRect r = { x * tf_scale + tf_x, y * tf_scale + tf_y, w * tf_scale, h * tf_scale };
+    SDL_RenderFillRectF(renderer, &r);
 }
 
 void plat_clip(int x, int y, int w, int h) {
+    int x1 = (int)((x + w) * tf_scale + tf_x + 0.5f), y1 = (int)((y + h) * tf_scale + tf_y + 0.5f);
+    x = (int)(x * tf_scale + tf_x + 0.5f);
+    y = (int)(y * tf_scale + tf_y + 0.5f);
+    w = x1 - x;
+    h = y1 - y;
     SDL_Rect r = { x, y, w < 0 ? 0 : w, h < 0 ? 0 : h };
     SDL_RenderSetClipRect(renderer, &r);
 }
@@ -235,6 +217,7 @@ PlatTexture *plat_tex_create(int w, int h) {
         return NULL;
     }
     t->dirty = 1;
+    t->version = 0;
     return t;
 }
 
@@ -250,7 +233,14 @@ uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
     return t->px;
 }
 
-void plat_tex_dirty(PlatTexture *t) { t->dirty = 1; }
+static unsigned long tex_clock;
+
+void plat_tex_dirty(PlatTexture *t) {
+    t->dirty = 1;
+    t->version = ++tex_clock;
+}
+
+int plat_tex_is_dirty_since(PlatTexture *t, PlatTexture *since) { return t->version > since->version; }
 
 void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     if (d->sw <= 0 || d->sh <= 0 || d->alpha == 0) return;
@@ -263,7 +253,9 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
                                   : d->blend == PLAT_BLEND_SUB ? blend_sub
                                   : SDL_BLENDMODE_BLEND);
     SDL_Rect src = { d->sx, d->sy, d->sw, d->sh };
-    SDL_FRect dst = { d->dx, d->dy, d->dw, d->dh };
+    SDL_FRect dst = { d->dx * tf_scale + tf_x, d->dy * tf_scale + tf_y, d->dw * tf_scale, d->dh * tf_scale };
+    int one_to_one = dst.w == d->sw && dst.h == d->sh;
+    SDL_SetTextureScaleMode(t->tex, one_to_one ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
     SDL_RenderCopyExF(renderer, t->tex, &src, &dst, 0, NULL,
                       d->mirror ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 }
