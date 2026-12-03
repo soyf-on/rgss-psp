@@ -2,23 +2,45 @@
 // call Graphics.update once per frame; that draws everything and waits for
 // the next 1/60 s tick.
 //
-// Not implemented yet: freeze/transition effects, snap_to_bitmap.
+// Not implemented yet: transitions with a mask image (they crossfade instead).
 #include "rgss.h"
+
+#include <mruby/class.h>
 
 static int frame_count;
 static int frame_rate = 60;
 static int brightness = 255;
 
-static void render_frame(mrb_state *mrb) {
+// Graphics.freeze keeps a copy of the screen here and shows it, unchanged,
+// until Graphics.transition fades from it to the new scene.
+static PlatTexture *frozen_tex;
+static int frozen;
+
+static void draw_frozen(int alpha) {
+    PlatDraw d = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H,
+                   (unsigned char)alpha, PLAT_BLEND_NORMAL, 0 };
+    plat_draw_tex(frozen_tex, &d);
+}
+
+// One frame: the scene (unless frozen), the frozen image on top with
+// frozen_alpha (0 = none), then brightness. Waits for the next 1/60 s.
+static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     plat_poll();
     plat_begin_frame(0xFF000000);
-    rgss_render_all(mrb);
+    if (frozen) {
+        draw_frozen(255);
+    } else {
+        rgss_render_all(mrb);
+        if (frozen_alpha > 0) draw_frozen(frozen_alpha);
+    }
     if (brightness < 255)
         plat_fill_rect(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, (unsigned)(255 - brightness) << 24);
     plat_end_frame();
     frame_count++;
     if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
 }
+
+static void render_frame(mrb_state *mrb) { render_frame_with(mrb, 0); }
 
 static mrb_value gfx_update(mrb_state *mrb, mrb_value self) {
     render_frame(mrb);
@@ -56,10 +78,41 @@ static mrb_value gfx_fadein(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
-// TODO: real freeze/transition (needs render-to-texture). For now the scene
-// change just happens instantly.
-static mrb_value gfx_freeze(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
-static mrb_value gfx_transition(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
+static mrb_value gfx_freeze(mrb_state *mrb, mrb_value self) {
+    if (!frozen_tex) frozen_tex = plat_tex_create(PLAT_SCREEN_W, PLAT_SCREEN_H);
+    if (!frozen_tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory (Graphics.freeze)");
+    int stride;
+    uint32_t *px = plat_tex_pixels(frozen_tex, &stride); // sets stride: keep separate
+    plat_snapshot(px, stride);
+    plat_tex_dirty(frozen_tex);
+    frozen = 1;
+    return mrb_nil_value();
+}
+
+// transition([duration[, filename[, vague]]]): fades from the frozen image to
+// the current scene over `duration` frames. TODO: mask images (filename).
+static mrb_value gfx_transition(mrb_state *mrb, mrb_value self) {
+    mrb_int duration = 10, vague = 40;
+    char *filename = NULL;
+    mrb_get_args(mrb, "|iz!i", &duration, &filename, &vague);
+    if (!frozen) return mrb_nil_value();
+    frozen = 0;
+    for (mrb_int i = 1; i < duration; i++)
+        render_frame_with(mrb, (int)(255 * (duration - i) / duration));
+    return mrb_nil_value();
+}
+
+// snap_to_bitmap -> a new Bitmap with what's currently on screen.
+static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
+    mrb_value args[2] = { mrb_fixnum_value(PLAT_SCREEN_W), mrb_fixnum_value(PLAT_SCREEN_H) };
+    mrb_value bmp = mrb_obj_new(mrb, mrb_class_get(mrb, "Bitmap"), 2, args);
+    Bitmap *b = rgss_get_bitmap(mrb, bmp, 0);
+    int stride;
+    uint32_t *px = plat_tex_pixels(b->tex, &stride);
+    plat_snapshot(px, stride);
+    plat_tex_dirty(b->tex);
+    return bmp;
+}
 static mrb_value gfx_frame_reset(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
 
 static mrb_value gfx_get_frame_count(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(frame_count); }
@@ -100,6 +153,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "fadein", gfx_fadein, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "freeze", gfx_freeze, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "transition", gfx_transition, MRB_ARGS_OPT(3));
+    mrb_define_module_function(mrb, m, "snap_to_bitmap", gfx_snap_to_bitmap, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));

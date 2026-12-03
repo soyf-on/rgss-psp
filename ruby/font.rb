@@ -65,4 +65,11 @@ class Bitmap
   def font=(f)
     @font = f
   end
+
+  # dup/clone: the copy gets its own Font (the pixels are copied in C).
+  alias __initialize_copy_px initialize_copy
+  def initialize_copy(orig)
+    __initialize_copy_px(orig)
+    @font = orig.font.dup
+  end
 end

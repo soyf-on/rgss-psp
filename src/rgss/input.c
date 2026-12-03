@@ -3,6 +3,7 @@
 // mapped to PSP buttons.
 #include "rgss.h"
 
+#include <stdio.h>
 #include <string.h>
 
 enum { K_DOWN, K_LEFT, K_RIGHT, K_UP, K_A, K_B, K_C, K_X, K_Y, K_Z, K_L, K_R,
@@ -31,6 +32,28 @@ static int held_frames[K_COUNT]; // 0 = not held, 1 = pressed this frame, ...
 static int dir_order[4];         // frame each direction was pressed, for dir4/dir8 priority
 static int tick;
 
+// Developer option: rgss_input.txt in the game folder scripts button presses
+// for automated tests, one per line: "<frame> <RGSS button> [frames held]",
+// e.g. "200 C" presses confirm on the 200th Input.update.
+#define MAX_SCRIPTED 64
+static struct { int frame, key, len; } scripted[MAX_SCRIPTED];
+static int nscripted;
+
+static void load_scripted_input(void) {
+    FILE *f = fopen("rgss_input.txt", "r");
+    if (!f) return;
+    char name[16];
+    int frame, len;
+    char line[64];
+    while (nscripted < MAX_SCRIPTED && fgets(line, sizeof line, f)) {
+        len = 3;
+        if (sscanf(line, "%d %15s %d", &frame, name, &len) < 2) continue;
+        for (int k = 0; k < K_COUNT; k++)
+            if (!strcmp(name, key_names[k])) scripted[nscripted++] = (typeof(scripted[0])){ frame, k, len };
+    }
+    fclose(f);
+}
+
 // Repeat timing: fires on press, then after 24 frames, then every 6 frames.
 #define REPEAT_DELAY 24
 #define REPEAT_INTERVAL 6
@@ -38,8 +61,11 @@ static int tick;
 static mrb_value input_update(mrb_state *mrb, mrb_value self) {
     unsigned b = plat_buttons();
     tick++;
+    int forced[K_COUNT] = { 0 };
+    for (int i = 0; i < nscripted; i++)
+        if (tick >= scripted[i].frame && tick < scripted[i].frame + scripted[i].len) forced[scripted[i].key] = 1;
     for (int k = 0; k < K_COUNT; k++) {
-        if (key_map[k] && (b & key_map[k])) {
+        if (forced[k] || (key_map[k] && (b & key_map[k]))) {
             if (held_frames[k]++ == 0 && k <= K_UP) dir_order[k] = tick;
         } else {
             held_frames[k] = 0;
@@ -110,6 +136,7 @@ void rgss_init_input(mrb_state *mrb) {
         mrb_define_const(mrb, m, key_names[k], mrb_symbol_value(key_syms[k]));
     }
     memset(held_frames, 0, sizeof held_frames);
+    load_scripted_input();
     mrb_define_module_function(mrb, m, "update", input_update, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "press?", input_press, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "trigger?", input_trigger, MRB_ARGS_REQ(1));

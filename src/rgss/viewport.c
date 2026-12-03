@@ -29,8 +29,7 @@ static const struct mrb_data_type viewport_type = { "Viewport", viewport_free };
 static Viewport *get_vp(mrb_state *mrb, mrb_value self) {
     Viewport *v = mrb_data_get_ptr(mrb, self, &viewport_type);
     if (!v) mrb_raise(mrb, E_TYPE_ERROR, "uninitialized Viewport");
-    if (v->disposed) rgss_raise_disposed(mrb, "viewport");
-    return v;
+    return v; // disposed viewports stay readable, like sprites (see sprite.c)
 }
 
 Viewport *rgss_get_viewport(mrb_state *mrb, mrb_value v) {

@@ -1,5 +1,6 @@
 // Desktop implementation of platform.h using SDL2, for fast testing on a PC.
-// The window shows the PSP's 480x272 screen scaled up 2x.
+// Each frame is drawn into a 480x272 texture (the PSP screen), which is then
+// shown scaled up by whole numbers in the window.
 //
 // Developer options (environment variables):
 //   RGSS_SHOT=out.png [RGSS_SHOT_FRAME=n]  save frame n (default 120) and quit
@@ -21,6 +22,7 @@ static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
 static Uint64 next_frame;
+static SDL_Texture *screen; // render target: the virtual PSP screen
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 static long shot_frame, frame_no;
@@ -32,17 +34,13 @@ struct PlatTexture {
     int dirty;
 };
 
-// Screenshot runs use a 1x window so the frame can be read back unscaled.
-static int shot_env_scale(void) { return getenv("RGSS_SHOT") ? 1 : 2; }
-
 int plat_init(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return -1;
     }
-    int scale = shot_env_scale();
     window = SDL_CreateWindow("rgss-psp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              PLAT_SCREEN_W * scale, PLAT_SCREEN_H * scale, SDL_WINDOW_RESIZABLE);
+                              PLAT_SCREEN_W * 2, PLAT_SCREEN_H * 2, SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return -1;
@@ -52,8 +50,12 @@ int plat_init(void) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return -1;
     }
-    SDL_RenderSetLogicalSize(renderer, PLAT_SCREEN_W, PLAT_SCREEN_H);
-    SDL_RenderSetIntegerScale(renderer, SDL_TRUE);
+    screen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
+                               PLAT_SCREEN_W, PLAT_SCREEN_H);
+    if (!screen) {
+        fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError());
+        return -1;
+    }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     blend_add = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
                                            SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
@@ -99,29 +101,49 @@ void plat_poll(void) {
 unsigned plat_buttons(void) { return buttons; }
 
 void plat_begin_frame(unsigned c) {
+    SDL_SetRenderTarget(renderer, screen);
+    SDL_RenderSetClipRect(renderer, NULL);
     SDL_SetRenderDrawColor(renderer, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, 0xFF);
     SDL_RenderClear(renderer);
 }
 
-// Saves the current frame (480x272) as a PNG.
-static void save_shot(void) {
-    static uint32_t px[PLAT_SCREEN_W * PLAT_SCREEN_H];
+// Reads the screen texture (the frame just drawn) into dst. Call while it's
+// the render target.
+static void read_screen(uint32_t *dst, int dst_stride) {
     SDL_Rect r = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
-    SDL_RenderSetLogicalSize(renderer, 0, 0); // read in real pixels
-    int ow, oh;
-    SDL_GetRendererOutputSize(renderer, &ow, &oh);
-    if (ow != PLAT_SCREEN_W || oh != PLAT_SCREEN_H) {
-        fprintf(stderr, "RGSS_SHOT: output is %dx%d, need SDL_VIDEODRIVER=offscreen\n", ow, oh);
-    }
-    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, px, PLAT_SCREEN_W * 4) == 0)
-        stbi_write_png(shot_path, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, px, PLAT_SCREEN_W * 4);
-    else
-        fprintf(stderr, "RGSS_SHOT: %s\n", SDL_GetError());
-    running = 0;
+    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, dst, dst_stride * 4) != 0)
+        fprintf(stderr, "read pixels: %s\n", SDL_GetError());
+}
+
+static uint32_t last_frame[PLAT_SCREEN_W * PLAT_SCREEN_H];
+static int last_frame_valid;
+
+void plat_snapshot(uint32_t *dst, int dst_stride) {
+    for (int y = 0; y < PLAT_SCREEN_H; y++)
+        for (int x = 0; x < PLAT_SCREEN_W; x++)
+            dst[y * dst_stride + x] = (last_frame_valid ? last_frame[y * PLAT_SCREEN_W + x] : 0) | 0xFF000000;
 }
 
 void plat_end_frame(void) {
-    if (shot_path && ++frame_no == shot_frame) save_shot();
+    // Keep a copy of every frame for plat_snapshot (cheap at 480x272).
+    read_screen(last_frame, PLAT_SCREEN_W);
+    last_frame_valid = 1;
+    if (shot_path && ++frame_no == shot_frame) {
+        stbi_write_png(shot_path, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, last_frame, PLAT_SCREEN_W * 4);
+        running = 0;
+    }
+
+    // Show the screen texture in the window, scaled by the largest whole number.
+    SDL_SetRenderTarget(renderer, NULL);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    int ww, wh;
+    SDL_GetRendererOutputSize(renderer, &ww, &wh);
+    int scale = ww / PLAT_SCREEN_W < wh / PLAT_SCREEN_H ? ww / PLAT_SCREEN_W : wh / PLAT_SCREEN_H;
+    if (scale < 1) scale = 1;
+    SDL_Rect dst = { (ww - PLAT_SCREEN_W * scale) / 2, (wh - PLAT_SCREEN_H * scale) / 2,
+                     PLAT_SCREEN_W * scale, PLAT_SCREEN_H * scale };
+    SDL_RenderCopy(renderer, screen, NULL, &dst);
     SDL_RenderPresent(renderer);
 
     // Hold a steady 60 fps regardless of the monitor's refresh rate.

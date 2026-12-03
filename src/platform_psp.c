@@ -1,4 +1,8 @@
 // PSP implementation of platform.h, drawing with the GU.
+//
+// Developer option: a file rgss_shot.txt in the game folder listing frame
+// numbers makes those frames get saved as rgss_shot_<frame>.png, with memory
+// use printed to the log.
 #include "platform.h"
 
 #include <pspkernel.h>
@@ -6,7 +10,11 @@
 #include <pspgu.h>
 #include <pspctrl.h>
 #include <malloc.h>
+#include <stdio.h>
 #include <string.h>
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../vendor/stb/stb_image_write.h"
 
 PSP_MODULE_INFO("RGSS PSP", PSP_MODULE_USER, 0, 1);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -17,6 +25,11 @@ PSP_HEAP_SIZE_KB(-1024); // give the heap all free RAM except 1 MB
 static unsigned int __attribute__((aligned(16))) gu_list[0x10000];
 static volatile int running = 1;
 static unsigned buttons;
+static void *draw_buf; // VRAM offset of the buffer being drawn this frame
+static void *disp_buf; // VRAM offset of the buffer on screen (last finished frame)
+#define MAX_SHOTS 16
+static long shot_frames[MAX_SHOTS], frame_no;
+static int nshots;
 
 typedef struct { unsigned int color; short x, y, z; } ColorVertex;
 typedef struct { float u, v; float x, y, z; } TexVertex;
@@ -70,6 +83,14 @@ int plat_init(void) {
     sceGuSync(0, 0);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    draw_buf = fbp0;
+    disp_buf = fbp1;
+
+    FILE *f = fopen("rgss_shot.txt", "r");
+    if (f) {
+        while (nshots < MAX_SHOTS && fscanf(f, "%ld", &shot_frames[nshots]) == 1) nshots++;
+        fclose(f);
+    }
     return 0;
 }
 
@@ -106,11 +127,38 @@ void plat_begin_frame(unsigned clear_argb) {
     sceGuDisable(GU_TEXTURE_2D);
 }
 
+static void save_shot(void) {
+    // VRAM through the uncached mirror, so we see what the GPU wrote.
+    const uint32_t *vram = (const uint32_t *)(0x44000000 + (uintptr_t)draw_buf);
+    static uint32_t px[PLAT_SCREEN_W * PLAT_SCREEN_H];
+    for (int y = 0; y < PLAT_SCREEN_H; y++)
+        for (int x = 0; x < PLAT_SCREEN_W; x++)
+            px[y * PLAT_SCREEN_W + x] = vram[y * BUF_W + x] | 0xFF000000;
+    char name[64];
+    snprintf(name, sizeof name, "rgss_shot_%ld.png", frame_no);
+    stbi_write_png(name, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, px, PLAT_SCREEN_W * 4);
+    struct mallinfo mi = mallinfo();
+    printf("rgss_shot: frame %ld saved; heap used %d KB, free %d KB (largest kernel block %d KB)\n",
+           frame_no, mi.uordblks / 1024, mi.fordblks / 1024, (int)(sceKernelMaxFreeMemSize() / 1024));
+}
+
 void plat_end_frame(void) {
     sceGuFinish();
     sceGuSync(0, 0);
+    frame_no++;
+    for (int i = 0; i < nshots; i++)
+        if (shot_frames[i] == frame_no) save_shot();
     sceDisplayWaitVblankStart();
-    sceGuSwapBuffers();
+    disp_buf = draw_buf;
+    draw_buf = sceGuSwapBuffers();
+}
+
+void plat_snapshot(uint32_t *dst, int dst_stride) {
+    // Through the uncached VRAM mirror, so we read what the GPU wrote.
+    const uint32_t *vram = (const uint32_t *)(0x44000000 + (uintptr_t)disp_buf);
+    for (int y = 0; y < PLAT_SCREEN_H; y++)
+        for (int x = 0; x < PLAT_SCREEN_W; x++)
+            dst[y * dst_stride + x] = vram[y * BUF_W + x] | 0xFF000000;
 }
 
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb) {

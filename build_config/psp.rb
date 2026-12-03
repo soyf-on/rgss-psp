@@ -25,10 +25,11 @@ MRuby::Build.new do |conf|
   conf.gem core: "mruby-bigint"
 end
 
-# MRI-like behaviour for the game runtime: no array/string length caps (real
-# Ruby has none) and UTF-8 aware strings (length, slicing, each_char count
+# MRI-like behaviour for the game runtime: no array/string length or symbol
+# count caps (real Ruby has none; a full game's scripts exceed mruby's 4096
+# symbols on 32-bit) and UTF-8 aware strings (length, slicing, each_char count
 # characters, not bytes; games process text character by character).
-ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_UTF8_STRING]
+ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_SYMBOL_MAX=0 MRB_UTF8_STRING]
 
 MRuby::Build.new("desktop") do |conf|
   toolchain :gcc

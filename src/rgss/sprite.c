@@ -36,10 +36,12 @@ static void sprite_free(mrb_state *mrb, void *p) {
 
 static const struct mrb_data_type sprite_type = { "Sprite", sprite_free };
 
+// Like RGSS3, a disposed sprite's properties can still be read and set (games
+// rely on it, e.g. disposing one sprite through two variables); it just
+// isn't drawn any more.
 static Sprite *get_sprite(mrb_state *mrb, mrb_value self) {
     Sprite *s = mrb_data_get_ptr(mrb, self, &sprite_type);
     if (!s) mrb_raise(mrb, E_TYPE_ERROR, "uninitialized Sprite");
-    if (s->disposed) rgss_raise_disposed(mrb, "sprite");
     return s;
 }
 
@@ -81,8 +83,6 @@ static mrb_value sprite_dispose(mrb_state *mrb, mrb_value self) {
     if (s && !s->disposed) {
         s->disposed = 1;
         drawable_unlink(&s->base);
-        s->bitmap = NULL;
-        mrb_iv_set(mrb, self, IV("@bitmap"), mrb_nil_value());
     }
     return mrb_nil_value();
 }

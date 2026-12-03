@@ -40,6 +40,10 @@ unsigned plat_buttons(void);
 void plat_begin_frame(unsigned clear_argb);
 void plat_end_frame(void);
 
+// Copies the last finished frame (PLAT_SCREEN_W x PLAT_SCREEN_H, what's on
+// screen) into dst, in the texture pixel format below, alpha 255.
+void plat_snapshot(uint32_t *dst, int dst_stride);
+
 // Colours passed as `unsigned` are 0xAARRGGBB.
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb);
 

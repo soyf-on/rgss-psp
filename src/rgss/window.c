@@ -42,8 +42,7 @@ static const struct mrb_data_type window_type = { "Window", window_free };
 static Window *get_win(mrb_state *mrb, mrb_value self) {
     Window *w = mrb_data_get_ptr(mrb, self, &window_type);
     if (!w) mrb_raise(mrb, E_TYPE_ERROR, "uninitialized Window");
-    if (w->disposed) rgss_raise_disposed(mrb, "window");
-    return w;
+    return w; // disposed windows stay readable, like sprites (see sprite.c)
 }
 
 static mrb_value new_bitmap(mrb_state *mrb, int w, int h) {
@@ -89,7 +88,6 @@ static mrb_value window_dispose(mrb_state *mrb, mrb_value self) {
     if (w && !w->disposed) {
         w->disposed = 1;
         drawable_unlink(&w->base);
-        w->skin = w->contents = NULL;
     }
     return mrb_nil_value();
 }

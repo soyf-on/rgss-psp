@@ -57,10 +57,13 @@ if(PSP)
   target_compile_options(rgss_psp PRIVATE -G0)
   target_include_directories(rgss_psp PRIVATE ${PSPDEV}/psp/include/freetype2)
   target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl)
+  # MEMSIZE 1: use all RAM the model has (52 MB for homebrew on PSP-2000/3000
+  # instead of 24 MB); games need it.
   create_pbp_file(
     TARGET rgss_psp
     TITLE "RGSS PSP"
     BUILD_PRX
+    MEMSIZE 1
   )
 else()
   set(MRUBY_TARGET desktop)

@@ -4,6 +4,7 @@
 
 #include <mruby/class.h>
 #include <mruby/string.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -315,6 +316,141 @@ static mrb_value bitmap_stretch_blt(mrb_state *mrb, mrb_value self) {
     return self;
 }
 
+// --- Effects ---------------------------------------------------------------
+
+// blur: 3x3 box blur (one pass), like RGSS's soft blur.
+static void box_blur(Bitmap *b) {
+    int stride;
+    uint32_t *px = pixels(b, &stride);
+    int w = b->width, h = b->height;
+    uint32_t *src = malloc((size_t)w * h * 4);
+    if (!src) return;
+    for (int y = 0; y < h; y++) memcpy(src + y * w, px + y * stride, (size_t)w * 4);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int r = 0, g = 0, bl = 0, a = 0, n = 0;
+            for (int j = y - 1; j <= y + 1; j++) {
+                if (j < 0 || j >= h) continue;
+                for (int i = x - 1; i <= x + 1; i++) {
+                    if (i < 0 || i >= w) continue;
+                    uint32_t p = src[j * w + i];
+                    r += PX_R(p); g += PX_G(p); bl += PX_B(p); a += PX_A(p);
+                    n++;
+                }
+            }
+            px[y * stride + x] = PX(r / n, g / n, bl / n, a / n);
+        }
+    }
+    free(src);
+    plat_tex_dirty(b->tex);
+}
+
+static mrb_value bitmap_blur(mrb_state *mrb, mrb_value self) {
+    box_blur(self_bitmap(mrb, self));
+    return self;
+}
+
+// radial_blur(angle, division): averages `division` copies of the image
+// rotated across `angle` degrees around its centre.
+static mrb_value bitmap_radial_blur(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = self_bitmap(mrb, self);
+    mrb_int angle, division;
+    mrb_get_args(mrb, "ii", &angle, &division);
+    angle = clamp_int((int)angle, 0, 360);
+    division = clamp_int((int)division, 2, 100);
+    int stride;
+    uint32_t *px = pixels(b, &stride);
+    int w = b->width, h = b->height;
+    uint32_t *src = malloc((size_t)w * h * 4);
+    if (!src) return self;
+    for (int y = 0; y < h; y++) memcpy(src + y * w, px + y * stride, (size_t)w * 4);
+    double cx = (w - 1) / 2.0, cy = (h - 1) / 2.0;
+    double cs[100], sn[100];
+    for (int k = 0; k < division; k++) {
+        double t = ((double)k / (division - 1) - 0.5) * angle * 3.14159265358979 / 180.0;
+        cs[k] = cos(t);
+        sn[k] = sin(t);
+    }
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int r = 0, g = 0, bl = 0, a = 0, n = 0;
+            for (int k = 0; k < division; k++) {
+                int sx = (int)(cx + (x - cx) * cs[k] - (y - cy) * sn[k] + 0.5);
+                int sy = (int)(cy + (x - cx) * sn[k] + (y - cy) * cs[k] + 0.5);
+                n++;
+                if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
+                uint32_t p = src[sy * w + sx];
+                r += PX_R(p); g += PX_G(p); bl += PX_B(p); a += PX_A(p);
+            }
+            px[y * stride + x] = PX(r / n, g / n, bl / n, a / n);
+        }
+    }
+    free(src);
+    plat_tex_dirty(b->tex);
+    return self;
+}
+
+// hue_change(degrees): rotates every pixel's hue (HSV), keeping saturation,
+// brightness and alpha.
+static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
+    Bitmap *b = self_bitmap(mrb, self);
+    mrb_int hue;
+    mrb_get_args(mrb, "i", &hue);
+    int shift = (int)(((hue % 360) + 360) % 360);
+    if (shift == 0) return self;
+    int stride;
+    uint32_t *px = pixels(b, &stride);
+    for (int y = 0; y < b->height; y++) {
+        for (int x = 0; x < b->width; x++) {
+            uint32_t p = px[y * stride + x];
+            int r = PX_R(p), g = PX_G(p), bl = PX_B(p);
+            int mx = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
+            int mn = r < g ? (r < bl ? r : bl) : (g < bl ? g : bl);
+            int d = mx - mn;
+            if (d == 0) continue; // grey: no hue
+            double h;
+            if (mx == r) h = 60.0 * (g - bl) / d;
+            else if (mx == g) h = 60.0 * (bl - r) / d + 120;
+            else h = 60.0 * (r - g) / d + 240;
+            h = fmod(h + shift + 360.0, 360.0);
+            // back to RGB with the same max (value) and min
+            double hp = h / 60.0;
+            double xfrac = d * (1 - fabs(fmod(hp, 2.0) - 1));
+            double rr, gg, bb;
+            switch ((int)hp) {
+            case 0: rr = d; gg = xfrac; bb = 0; break;
+            case 1: rr = xfrac; gg = d; bb = 0; break;
+            case 2: rr = 0; gg = d; bb = xfrac; break;
+            case 3: rr = 0; gg = xfrac; bb = d; break;
+            case 4: rr = xfrac; gg = 0; bb = d; break;
+            default: rr = d; gg = 0; bb = xfrac; break;
+            }
+            px[y * stride + x] = PX((int)(rr + mn + 0.5), (int)(gg + mn + 0.5), (int)(bb + mn + 0.5), PX_A(p));
+        }
+    }
+    plat_tex_dirty(b->tex);
+    return self;
+}
+
+// dup/clone: a new bitmap with the same pixels (the image cache clones
+// bitmaps before hue_change).
+static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
+    mrb_value orig;
+    mrb_get_args(mrb, "o", &orig);
+    Bitmap *src = rgss_get_bitmap(mrb, orig, 0);
+    Bitmap *b = mrb_malloc(mrb, sizeof *b);
+    b->tex = plat_tex_create(src->width, src->height);
+    b->width = src->width;
+    b->height = src->height;
+    mrb_data_init(self, b, &rgss_bitmap_type);
+    if (!b->tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory copying bitmap");
+    int ss, ds;
+    uint32_t *sp = pixels(src, &ss), *dp = pixels(b, &ds);
+    for (int y = 0; y < src->height; y++) memcpy(dp + y * ds, sp + y * ss, (size_t)src->width * 4);
+    // A copied Font would otherwise be shared between the two bitmaps.
+    return self;
+}
+
 // --- Setup -----------------------------------------------------------------
 
 void rgss_init_bitmap(mrb_state *mrb) {
@@ -334,4 +470,8 @@ void rgss_init_bitmap(mrb_state *mrb) {
     mrb_define_method(mrb, c, "set_pixel", bitmap_set_pixel, MRB_ARGS_REQ(3));
     mrb_define_method(mrb, c, "blt", bitmap_blt, MRB_ARGS_ARG(4, 1));
     mrb_define_method(mrb, c, "stretch_blt", bitmap_stretch_blt, MRB_ARGS_ARG(3, 1));
+    mrb_define_method(mrb, c, "blur", bitmap_blur, MRB_ARGS_NONE());
+    mrb_define_method(mrb, c, "radial_blur", bitmap_radial_blur, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, c, "hue_change", bitmap_hue_change, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, c, "initialize_copy", bitmap_copy, MRB_ARGS_REQ(1));
 }
