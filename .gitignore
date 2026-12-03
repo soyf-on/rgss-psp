@@ -3,3 +3,6 @@ build/
 game/
 *.rgss3a
 *.rvdata2
+
+# Local-only third-party data (RTP, game copies). Never commit.
+local/
