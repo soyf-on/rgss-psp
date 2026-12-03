@@ -68,6 +68,9 @@ void plat_trace_line(const char *fmt, ...);
 // Makes sure everything logged so far is really saved (on the PSP a file's
 // size is only updated on close, so an unclosed log loses its end).
 void plat_log_commit(void);
+// Serialises log writes between threads (PSP; no-ops on desktop).
+void plat_log_lock(void);
+void plat_log_unlock(void);
 
 // Returns 0 on success.
 int plat_init(void);

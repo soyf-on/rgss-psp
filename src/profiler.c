@@ -137,16 +137,19 @@ static int watchdog_thread(SceSize args, void *argp) {
     unsigned last = plat_frames, stuck = 0;
     for (;;) {
         sceKernelDelayThread(1000000);
+        if (plat_frames == 0) continue; // startup is legitimately slow: watch from the first frame
         if (plat_frames != last) {
             last = plat_frames;
             stuck = 0;
             continue;
         }
         if (++stuck == 5 || (stuck > 5 && stuck % 10 == 0)) {
+            plat_log_lock();
             printf("[watchdog] no frame for %u s (frame %u), main thread: %s\n", stuck, last,
                    plat_stage ? (const char *)plat_stage : "?");
             log_ruby_stack(wd_mrb);
             plat_report_memory();
+            plat_log_unlock();
             plat_log_commit();
         }
     }

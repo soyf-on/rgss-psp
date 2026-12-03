@@ -5,6 +5,7 @@
 #include <mruby/class.h>
 #include <mruby/string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,10 +99,15 @@ static void png_err(png_structp png, png_const_charp msg) {
 static void png_warn(png_structp png, png_const_charp msg) { (void)png; (void)msg; }
 
 static int load_png(const char *path, Bitmap *b, int allow16) {
+    png_err_msg[0] = '\0';
     FILE *f = fopen(path, "rb");
-    if (!f) return 1;
+    if (!f) {
+        snprintf(png_err_msg, sizeof png_err_msg, "can't open (errno %d)", errno);
+        return 1;
+    }
     unsigned char sig[8];
     if (fread(sig, 1, 8, f) != 8 || png_sig_cmp(sig, 0, 8)) {
+        snprintf(png_err_msg, sizeof png_err_msg, "not a PNG");
         fclose(f);
         return 1;
     }

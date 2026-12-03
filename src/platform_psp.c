@@ -15,6 +15,8 @@
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <pspiofilemgr.h>
 #include <string.h>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -102,24 +104,72 @@ static unsigned argb_to_abgr(unsigned c) {
 
 unsigned long plat_time_us(void) { return sceKernelGetSystemTimeLow(); }
 
+// The log is written from the main thread and the watchdog thread; reopening
+// it from both at once corrupted it and crashed the PSP, so saving and
+// multi-line reports take this lock.
+static SceUID log_sema = -1;
+
+void plat_log_lock(void) {
+    if (log_sema < 0) log_sema = sceKernelCreateSema("log", 0, 1, 1, NULL);
+    if (log_sema >= 0) sceKernelWaitSema(log_sema, 1, NULL);
+}
+
+void plat_log_unlock(void) {
+    if (log_sema >= 0) sceKernelSignalSema(log_sema, 1);
+}
+
+// The log: stdout/stderr are a custom stream whose every write opens the
+// file, appends and closes it. FAT only records a file's size on close, so
+// nothing is lost if the game crashes; and reopening stdout instead
+// (freopen) leaked a file handle on the PSP each time until no file could be
+// opened at all.
+static char log_path[300];
+
+static int log_write(void *cookie, const char *buf, int n) {
+    (void)cookie;
+    SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd >= 0) {
+        sceIoWrite(fd, buf, n);
+        sceIoClose(fd);
+    }
+    return n;
+}
+
+static void log_open(void) {
+    char cwd[256];
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
+    snprintf(log_path, sizeof log_path, "%s/rgss_log.txt", cwd);
+    SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); // start empty
+    if (fd >= 0) sceIoClose(fd);
+    FILE *f = funopen(NULL, NULL, log_write, NULL, NULL);
+    if (f) {
+        setvbuf(f, NULL, _IOLBF, 0);
+        stdout = f;
+        stderr = f;
+    }
+}
+
+static void log_commit_locked(void) { fflush(stdout); }
+
 void plat_log_commit(void) {
-    fflush(stdout);
-    freopen("rgss_log.txt", "a", stdout); // close (commits the size) + reopen
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    stderr = stdout;
+    plat_log_lock();
+    log_commit_locked();
+    plat_log_unlock();
 }
 
 int plat_trace;
 
 void plat_trace_line(const char *fmt, ...) {
     if (!plat_trace) return;
+    plat_log_lock();
     va_list ap;
     va_start(ap, fmt);
     printf("[trace] ");
     vprintf(fmt, ap);
     printf("\n");
     va_end(ap);
-    plat_log_commit();
+    log_commit_locked();
+    plat_log_unlock();
 }
 
 void plat_report_memory(void) {
@@ -132,9 +182,8 @@ int plat_init(void) {
     // Log file next to the EBOOT; stderr shares the same stream (opening the
     // file twice made the two overwrite each other), flushed line by line so
     // a crash doesn't lose the last messages.
-    freopen("rgss_log.txt", "w", stdout);
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    stderr = stdout;
+    log_open();
+    log_sema = sceKernelCreateSema("log", 0, 1, 1, NULL);
     int thid = sceKernelCreateThread("cb", callback_thread, 0x11, 0xFA0, 0, 0);
     if (thid >= 0) sceKernelStartThread(thid, 0, 0);
 
@@ -194,7 +243,6 @@ void plat_shutdown(void) {
     sceGuSync(0, 0);
     free_deferred();
     fflush(stdout);
-    fclose(stdout);
     exited = 1;
     sceGuSync(0, 0);
     sceGuTerm();

@@ -51,6 +51,8 @@ void plat_trace_line(const char *fmt, ...) {
     fflush(stdout);
 }
 void plat_log_commit(void) { fflush(stdout); }
+void plat_log_lock(void) {}
+void plat_log_unlock(void) {}
 
 unsigned long plat_time_us(void) {
     return (unsigned long)(SDL_GetPerformanceCounter() * 1000000 / SDL_GetPerformanceFrequency());
