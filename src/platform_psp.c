@@ -23,7 +23,6 @@
 PSP_MODULE_INFO("RGSS PSP", PSP_MODULE_USER, 0, 1);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-1024); // give the heap all free RAM except 1 MB
-PSP_MAIN_THREAD_STACK_SIZE_KB(1024); // C recursion (scripts calling C calling scripts...)
 
 #define BUF_W 512 // the PSP framebuffer is 512 pixels wide in memory
 
