@@ -5,9 +5,19 @@
 
 #include <stdint.h>
 
-// The device's screen (the PSP's LCD; the desktop window imitates it).
+// The device's screen (the PSP's LCD; the desktop window imitates it). On
+// desktop it can instead be the game's own size (RGSS_FULLRES=1, for
+// comparing with the original), so there it's a variable.
+#define PLAT_SCREEN_MAX_W 640
+#define PLAT_SCREEN_MAX_H 480
+#ifdef PSP
 #define PLAT_SCREEN_W 480
 #define PLAT_SCREEN_H 272
+#else
+extern int plat_screen_w, plat_screen_h;
+#define PLAT_SCREEN_W plat_screen_w
+#define PLAT_SCREEN_H plat_screen_h
+#endif
 
 // The game screen: what the game draws on (Graphics.width/height, e.g.
 // 544x416 or 640x480). Max 640x480. Drawing goes straight to the device

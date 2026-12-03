@@ -27,6 +27,9 @@ static unsigned buttons;
 static Uint64 next_frame;
 static SDL_Texture *device; // render target: the PSP screen
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
+int plat_screen_w = 480, plat_screen_h = 272;
+static int fullres; // RGSS_FULLRES: the screen is the game's own size
+static void make_device(void);
 static float tf_scale = 1, tf_x = 0, tf_y = 0; // see plat_set_transform
 unsigned plat_draw_count;
 unsigned long plat_wait_us; // time waiting for the display (stats)
@@ -78,13 +81,16 @@ int plat_init(void) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return -1;
     }
-    device = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
-                               PLAT_SCREEN_W, PLAT_SCREEN_H);
+    fullres = getenv("RGSS_FULLRES") != NULL;
+    if (fullres) {
+        plat_screen_w = plat_game_w;
+        plat_screen_h = plat_game_h;
+    }
+    make_device();
     if (!device) {
         fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError());
         return -1;
     }
-    SDL_SetTextureScaleMode(device, SDL_ScaleModeNearest); // crisp PSP pixels in the window
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     blend_add = SDL_BLENDMODE_ADD; // dst + src*a; built in, works with every renderer
     blend_sub = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
@@ -139,9 +145,22 @@ void plat_begin_frame(unsigned c) {
     SDL_RenderClear(renderer);
 }
 
+// (Re)creates the device texture at the current screen size.
+static void make_device(void) {
+    if (device) SDL_DestroyTexture(device);
+    device = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
+                               plat_screen_w, plat_screen_h);
+    SDL_SetTextureScaleMode(device, SDL_ScaleModeNearest); // crisp pixels in the window
+}
+
 void plat_set_game_size(int w, int h) {
     plat_game_w = w;
     plat_game_h = h;
+    if (fullres) {
+        plat_screen_w = w;
+        plat_screen_h = h;
+        make_device();
+    }
 }
 
 void plat_set_transform(float scale, float off_x, float off_y) {
@@ -150,7 +169,7 @@ void plat_set_transform(float scale, float off_x, float off_y) {
     tf_y = off_y;
 }
 
-static uint32_t last_frame[PLAT_SCREEN_W * PLAT_SCREEN_H]; // last device frame
+static uint32_t last_frame[PLAT_SCREEN_MAX_W * PLAT_SCREEN_MAX_H]; // last device frame
 
 void plat_snapshot(uint32_t *dst, int dst_stride) {
     for (int y = 0; y < PLAT_SCREEN_H; y++)

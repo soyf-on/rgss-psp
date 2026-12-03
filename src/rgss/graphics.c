@@ -163,7 +163,7 @@ static mrb_value gfx_transition(mrb_state *mrb, mrb_value self) {
 // snap_to_bitmap -> a new game-screen-sized Bitmap with what's on screen
 // (the device screen stretched back up; games use it blurred, as a background).
 static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
-    static uint32_t dev[PLAT_SCREEN_W * PLAT_SCREEN_H];
+    static uint32_t dev[PLAT_SCREEN_MAX_W * PLAT_SCREEN_MAX_H];
     plat_snapshot(dev, PLAT_SCREEN_W);
     mrb_value args[2] = { mrb_fixnum_value(plat_game_w), mrb_fixnum_value(plat_game_h) };
     mrb_value bmp = mrb_obj_new(mrb, mrb_class_get(mrb, "Bitmap"), 2, args);

@@ -64,7 +64,7 @@ class File < IO
   alias << write
 
   def print(*a) = write(*a.map(&:to_s))
-  def puts(*a) = write(*(a.empty? ? ["\n"] : a.map { |x| x.to_s.end_with?("\n") ? x.to_s : "#{x}\n" }))
+  def puts(*a) = write(*(a.empty? ? ["\n"] : a.flatten.map { |x| x.to_s.end_with?("\n") ? x.to_s : "#{x}\n" }))
   def eof? = @pos >= @data.bytesize
   def size = @data.bytesize
   def rewind = (@pos = 0)

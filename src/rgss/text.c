@@ -13,6 +13,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_SYNTHESIS_H
+#include FT_TRUETYPE_TABLES_H
 
 #include <mruby/array.h>
 #include <mruby/string.h>
@@ -91,11 +92,38 @@ static void face_to_memory(FaceEntry *fe) {
     fclose(f);
 }
 
-static void face_set_size(FaceEntry *fe, int size) {
-    if (fe->cur_size != size) {
-        FT_Set_Pixel_Sizes(fe->face, 0, (FT_UInt)size);
-        fe->cur_size = size;
+// RGSS draws text with Windows GDI, where a font size is the cell height:
+// usWinAscent + usWinDescent (OS/2 table), not the em size. So VL Gothic
+// "24" has 20 px glyphs. With the em rounded to whole pixels and FreeType's
+// default hinting, text_size widths and draw_text pixel extents match the
+// original engine (checked against RGSS301 under Wine).
+static long win_cell(FT_Face f, long *ascent, long *descent) {
+    TT_OS2 *os2 = FT_Get_Sfnt_Table(f, FT_SFNT_OS2);
+    if (os2 && os2->usWinAscent + os2->usWinDescent > 0) {
+        *ascent = os2->usWinAscent;
+        *descent = os2->usWinDescent;
+    } else {
+        *ascent = f->ascender;
+        *descent = -f->descender;
     }
+    return *ascent + *descent;
+}
+
+// Text height as GDI reports it (text_size): ascent and descent rounded separately.
+static int gdi_height(FaceEntry *fe, int size) {
+    long asc, desc, cell = win_cell(fe->face, &asc, &desc);
+    return (int)((double)size * asc / cell + 0.5) + (int)((double)size * desc / cell + 0.5);
+}
+
+// The em size follows from that rounded height (e.g. VL Gothic 16 -> height
+// 15 -> 12 px em, as the original engine does).
+static void face_set_size(FaceEntry *fe, int size) {
+    if (fe->cur_size == size) return;
+    fe->cur_size = size;
+    FT_Face f = fe->face;
+    long asc, desc, cell = win_cell(f, &asc, &desc);
+    long em = (long)((double)gdi_height(fe, size) * f->units_per_EM / cell + 0.5);
+    FT_Set_Char_Size(f, 0, (FT_F26Dot6)(em << 6), 72, 72);
 }
 
 // Best face for one family name: exact style first, then any style of that family.
@@ -327,7 +355,7 @@ static mrb_value bitmap_draw_text(mrb_state *mrb, mrb_value self) {
     if (!mask) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory drawing text");
     render_mask(&fs, s, len, mask, mw, mh, 1, 1 + ascent);
 
-    int dw = mw <= r.width + 2 ? mw : r.width + 2; // squeeze if too wide
+    int dw = mw <= r.width + 2 ? mw : r.width; // squeeze if too wide (fits the box like RGSS)
     int dx = r.x - 1;
     if (dw == mw) {
         if (align == 1) dx += (r.width - tw) / 2;
@@ -372,7 +400,7 @@ static mrb_value bitmap_text_size(mrb_state *mrb, mrb_value self) {
     read_font(mrb, self, &fs);
     if (!fs.fe) return rgss_rect_new(mrb, 0, 0, 0, 0);
     return rgss_rect_new(mrb, 0, 0, text_width(&fs, RSTRING_PTR(str), (size_t)RSTRING_LEN(str)),
-                         line_height(&fs));
+                         gdi_height(fs.fe, fs.size));
 }
 
 // Font.exist?(name)
