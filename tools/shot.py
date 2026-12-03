@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Dev helper: runs the desktop build off-screen (nothing appears on your
-screen) and as fast as possible, saves frame N as a PNG and prints the log. For several frames use
+"""Dev helper: runs the desktop build in a hidden window (nothing appears on
+your screen) and as fast as possible, saves frame N as a PNG and prints the log. For several frames use
 "a,b,c" and put %d in OUT (e.g. out_%d.png).
 Usage: tools/shot.py OUT.png [frame[,frame...]] [game_dir]"""
 import os
@@ -10,7 +10,7 @@ import sys
 out = os.path.abspath(sys.argv[1])
 frame = sys.argv[2] if len(sys.argv) > 2 else "120"
 game = sys.argv[3:4]  # optional game folder (default: next to the executable)
-env = dict(os.environ, RGSS_SHOT=out, RGSS_SHOT_FRAME=frame, SDL_VIDEODRIVER="offscreen")
+env = dict(os.environ, RGSS_SHOT=out, RGSS_SHOT_FRAME=frame)  # hidden window, GPU rendering
 if "%d" not in out and os.path.exists(out):
     os.remove(out)
 try:

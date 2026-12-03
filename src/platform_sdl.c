@@ -6,7 +6,8 @@
 // Developer options (environment variables):
 //   RGSS_SHOT=out.png [RGSS_SHOT_FRAME=n]  save frame n (default 120) and quit
 //   RGSS_SHOT=out%d.png RGSS_SHOT_FRAME=a,b,c  save several frames, quit after the last
-//   With SDL_VIDEODRIVER=offscreen nothing appears on screen.
+//   Screenshot runs use a hidden window (GPU rendering, so blend modes are
+//   exact; SDL's software renderer can't do subtractive blending).
 //
 // Keys: arrows = d-pad, Z = circle (confirm), X = cross (cancel), A = square, S = triangle,
 //       Q/W = L/R triggers, Enter = start, Backspace = select.
@@ -45,13 +46,24 @@ int plat_init(void) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return -1;
     }
+    Uint32 flags = getenv("RGSS_SHOT") ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
     window = SDL_CreateWindow("rgss-psp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              PLAT_SCREEN_W * 2, PLAT_SCREEN_H * 2, SDL_WINDOW_RESIZABLE);
+                              PLAT_SCREEN_W * 2, PLAT_SCREEN_H * 2, flags);
     if (!window) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return -1;
     }
-    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    // GLES2 supports the custom (subtractive) blend mode; SDL's desktop GL
+    // renderer doesn't. Fall back to whatever is available.
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
+    if (!renderer) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
+    }
+    SDL_RendererInfo info;
+    if (renderer && SDL_GetRendererInfo(renderer, &info) == 0 && getenv("RGSS_SHOT"))
+        fprintf(stderr, "renderer: %s\n", info.name);
     if (!renderer) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return -1;
@@ -64,9 +76,7 @@ int plat_init(void) {
     }
     SDL_SetTextureScaleMode(device, SDL_ScaleModeNearest); // crisp PSP pixels in the window
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    blend_add = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
-                                           SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
-                                           SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
+    blend_add = SDL_BLENDMODE_ADD; // dst + src*a; built in, works with every renderer
     blend_sub = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
                                            SDL_BLENDOPERATION_REV_SUBTRACT, SDL_BLENDFACTOR_ZERO,
                                            SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
@@ -249,9 +259,12 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
         t->dirty = 0;
     }
     SDL_SetTextureAlphaMod(t->tex, d->alpha);
-    SDL_SetTextureBlendMode(t->tex, d->blend == PLAT_BLEND_ADD ? blend_add
-                                  : d->blend == PLAT_BLEND_SUB ? blend_sub
-                                  : SDL_BLENDMODE_BLEND);
+    if (SDL_SetTextureBlendMode(t->tex, d->blend == PLAT_BLEND_ADD ? blend_add
+                                      : d->blend == PLAT_BLEND_SUB ? blend_sub
+                                      : SDL_BLENDMODE_BLEND) != 0) {
+        static int warned;
+        if (!warned++) fprintf(stderr, "blend mode %d not supported by this renderer: %s\n", d->blend, SDL_GetError());
+    }
     SDL_Rect src = { d->sx, d->sy, d->sw, d->sh };
     SDL_FRect dst = { d->dx * tf_scale + tf_x, d->dy * tf_scale + tf_y, d->dw * tf_scale, d->dh * tf_scale };
     int one_to_one = dst.w == d->sw && dst.h == d->sh;

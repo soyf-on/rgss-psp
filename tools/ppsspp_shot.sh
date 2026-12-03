@@ -11,7 +11,7 @@ log="$dir/ppsspp.log"
 rm -f "$dir"/rgss_shot_*.png "$log"
 echo "$@" > "$dir/rgss_shot.txt"
 timeout -s KILL "$secs" flatpak run --env=SDL_VIDEODRIVER=offscreen --filesystem="$dir" \
-  org.ppsspp.PPSSPP --graphics=software -d --log="$log" "$dir/EBOOT.PBP" >/dev/null 2>&1
+  org.ppsspp.PPSSPP --graphics=software --loglevel=4 --log="$log" "$dir/EBOOT.PBP" >/dev/null 2>&1
 flatpak kill org.ppsspp.PPSSPP 2>/dev/null
 rm -f "$dir/rgss_shot.txt"
 grep -E 'PRINTF\]' "$log" | sed 's/.*sceIo.cpp:[0-9]* //'
