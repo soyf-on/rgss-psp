@@ -720,7 +720,9 @@ static mrb_value marshal_dump(mrb_state *mrb, mrb_value self) {
 static mrb_value k_load_data(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
-    FILE *f = fopen(path, "rb");
+    char real[512];
+    const char *found = rgss_find_path(path, real, sizeof real);
+    FILE *f = found ? fopen(found, "rb") : NULL;
     if (!f) {
         struct RClass *enoent = mrb_class_get_under(mrb, mrb_module_get(mrb, "Errno"), "ENOENT");
         mrb_raisef(mrb, enoent, "No such file or directory - %s", path);

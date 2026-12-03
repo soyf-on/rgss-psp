@@ -8,13 +8,58 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+const char *rgss_find_path(const char *path, char *buf, size_t bufsize) {
+    struct stat st;
+    if (stat(path, &st) == 0) return path;
+    // Rebuild the path component by component, matching names case-insensitively.
+    size_t len = strlen(path);
+    if (len + 1 > bufsize) return NULL;
+    char *work = malloc(len + 1);
+    if (!work) return NULL;
+    memcpy(work, path, len + 1);
+    buf[0] = '\0';
+    size_t out = 0;
+    char *comp = work;
+    if (*comp == '/') { buf[out++] = '/'; buf[out] = '\0'; comp++; }
+    const char *result = buf;
+    while (comp && *comp) {
+        char *slash = strchr(comp, '/');
+        if (slash) *slash = '\0';
+        DIR *d = opendir(out ? buf : ".");
+        const char *match = NULL;
+        struct dirent *e;
+        if (d) {
+            while ((e = readdir(d)))
+                if (!strcasecmp(e->d_name, comp)) { match = e->d_name; break; }
+        }
+        if (!match || out + strlen(match) + 2 > bufsize) {
+            if (d) closedir(d);
+            result = NULL;
+            break;
+        }
+        out += (size_t)snprintf(buf + out, bufsize - out, "%s%s", match, slash ? "/" : "");
+        closedir(d);
+        comp = slash ? slash + 1 : NULL;
+    }
+    free(work);
+    return result;
+}
+
+#define FIND(path)                                                             \
+    char found_buf_[512];                                                      \
+    const char *found_ = rgss_find_path(path, found_buf_, sizeof found_buf_);  \
+    if (found_) path = (char *)found_
 
 // __fs_read(path) -> String, or nil if it can't be opened
 static mrb_value fs_read(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
+    FIND(path);
     FILE *f = fopen(path, "rb");
     if (!f) return mrb_nil_value();
     fseek(f, 0, SEEK_END);
@@ -43,6 +88,7 @@ static mrb_value fs_write(mrb_state *mrb, mrb_value self) {
 static mrb_value fs_stat(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
+    FIND(path);
     struct stat st;
     if (stat(path, &st) != 0) return mrb_nil_value();
     mrb_value v[3] = { mrb_bool_value(S_ISDIR(st.st_mode)), mrb_int_value(mrb, (mrb_int)st.st_size),
@@ -53,23 +99,21 @@ static mrb_value fs_stat(mrb_state *mrb, mrb_value self) {
 static mrb_value fs_delete(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
+    FIND(path);
     return mrb_bool_value(remove(path) == 0);
 }
 
 static mrb_value fs_mkdir(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
-#ifdef PSP
     return mrb_bool_value(mkdir(path, 0777) == 0);
-#else
-    return mrb_bool_value(mkdir(path, 0777) == 0);
-#endif
 }
 
 // __fs_list(dir) -> Array of names (without "." and ".."), or nil
 static mrb_value fs_list(mrb_state *mrb, mrb_value self) {
     char *path;
     mrb_get_args(mrb, "z", &path);
+    FIND(path);
     DIR *d = opendir(path);
     if (!d) return mrb_nil_value();
     mrb_value a = mrb_ary_new(mrb);

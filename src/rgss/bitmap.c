@@ -75,7 +75,9 @@ static unsigned char *read_image_file(const char *path, size_t *len) {
     char buf[512];
     for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++) {
         snprintf(buf, sizeof buf, "%s%s", path, exts[i]);
-        unsigned char *data = read_file(buf, len);
+        char real[512];
+        const char *found = rgss_find_path(buf, real, sizeof real); // ignores case, like Windows
+        unsigned char *data = found ? read_file(found, len) : NULL;
         if (data) return data;
     }
     return NULL;

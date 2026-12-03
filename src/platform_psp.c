@@ -23,6 +23,15 @@ PSP_HEAP_SIZE_KB(-1024); // give the heap all free RAM except 1 MB
 #define BUF_W 512 // the PSP framebuffer is 512 pixels wide in memory
 
 static unsigned int __attribute__((aligned(16))) gu_list[0x10000];
+
+// TODO: render the game screen off-screen and fit it onto the LCD like the
+// desktop build. For now it's drawn 1:1 (anything past 480x272 is cut off).
+int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
+
+void plat_set_game_size(int w, int h) {
+    plat_game_w = w;
+    plat_game_h = h;
+}
 static volatile int running = 1;
 static unsigned buttons;
 static void *draw_buf; // VRAM offset of the buffer being drawn this frame

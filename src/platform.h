@@ -5,8 +5,17 @@
 
 #include <stdint.h>
 
+// The device's screen (the PSP's LCD; the desktop window imitates it).
 #define PLAT_SCREEN_W 480
 #define PLAT_SCREEN_H 272
+
+// The game screen: what the game draws on (Graphics.width/height, e.g.
+// 544x416 or 640x480). Frames are rendered at this size and then fitted onto
+// the device screen. Max 640x480.
+#define PLAT_GAME_MAX_W 640
+#define PLAT_GAME_MAX_H 480
+extern int plat_game_w, plat_game_h;
+void plat_set_game_size(int w, int h);
 
 // Button bits returned by plat_buttons(). On desktop, keys are mapped to these.
 enum {
@@ -40,14 +49,14 @@ unsigned plat_buttons(void);
 void plat_begin_frame(unsigned clear_argb);
 void plat_end_frame(void);
 
-// Copies the last finished frame (PLAT_SCREEN_W x PLAT_SCREEN_H, what's on
-// screen) into dst, in the texture pixel format below, alpha 255.
+// Copies the last finished frame (plat_game_w x plat_game_h, the game screen)
+// into dst, in the texture pixel format below, alpha 255.
 void plat_snapshot(uint32_t *dst, int dst_stride);
 
 // Colours passed as `unsigned` are 0xAARRGGBB.
 void plat_fill_rect(int x, int y, int w, int h, unsigned argb);
 
-// Restricts drawing to a rectangle (for viewports). plat_clip_reset() = whole screen.
+// Restricts drawing to a rectangle (for viewports). plat_clip_reset() = whole game screen.
 void plat_clip(int x, int y, int w, int h);
 void plat_clip_reset(void);
 

@@ -1,5 +1,6 @@
 // Desktop implementation of platform.h using SDL2, for fast testing on a PC.
-// Each frame is drawn into a 480x272 texture (the PSP screen), which is then
+// Each frame is drawn into a texture the size of the game screen, fitted onto
+// a 480x272 texture (the PSP screen) like the PSP build does, which is then
 // shown scaled up by whole numbers in the window.
 //
 // Developer options (environment variables):
@@ -23,7 +24,9 @@ static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
 static Uint64 next_frame;
-static SDL_Texture *screen; // render target: the virtual PSP screen
+static SDL_Texture *game;   // render target: the game screen
+static SDL_Texture *device; // the PSP screen the game screen is fitted onto
+int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 static long shot_frames[64], frame_no;
@@ -52,12 +55,14 @@ int plat_init(void) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return -1;
     }
-    screen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
+    device = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET,
                                PLAT_SCREEN_W, PLAT_SCREEN_H);
-    if (!screen) {
+    if (!device) {
         fprintf(stderr, "SDL_CreateTexture: %s\n", SDL_GetError());
         return -1;
     }
+    SDL_SetTextureScaleMode(device, SDL_ScaleModeNearest); // crisp PSP pixels in the window
+    plat_set_game_size(plat_game_w, plat_game_h);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     blend_add = SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE,
                                            SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ZERO,
@@ -108,45 +113,71 @@ void plat_poll(void) {
 unsigned plat_buttons(void) { return buttons; }
 
 void plat_begin_frame(unsigned c) {
-    SDL_SetRenderTarget(renderer, screen);
+    SDL_SetRenderTarget(renderer, game);
     SDL_RenderSetClipRect(renderer, NULL);
     SDL_SetRenderDrawColor(renderer, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, 0xFF);
     SDL_RenderClear(renderer);
 }
 
-// Reads the screen texture (the frame just drawn) into dst. Call while it's
-// the render target.
-static void read_screen(uint32_t *dst, int dst_stride) {
-    SDL_Rect r = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
-    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, dst, dst_stride * 4) != 0)
+void plat_set_game_size(int w, int h) {
+    if (game) SDL_DestroyTexture(game);
+    plat_game_w = w;
+    plat_game_h = h;
+    game = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, w, h);
+    SDL_SetTextureScaleMode(game, SDL_ScaleModeLinear); // smooth when shrinking
+}
+
+// Reads the current render target (the game screen just drawn) into dst.
+static void read_target(uint32_t *dst, int w, int h) {
+    SDL_Rect r = { 0, 0, w, h };
+    if (SDL_RenderReadPixels(renderer, &r, SDL_PIXELFORMAT_ABGR8888, dst, w * 4) != 0)
         fprintf(stderr, "read pixels: %s\n", SDL_GetError());
 }
 
-static uint32_t last_frame[PLAT_SCREEN_W * PLAT_SCREEN_H];
-static int last_frame_valid;
+static uint32_t last_frame[PLAT_GAME_MAX_W * PLAT_GAME_MAX_H]; // last game screen
+static int last_w, last_h;
 
 void plat_snapshot(uint32_t *dst, int dst_stride) {
-    for (int y = 0; y < PLAT_SCREEN_H; y++)
-        for (int x = 0; x < PLAT_SCREEN_W; x++)
-            dst[y * dst_stride + x] = (last_frame_valid ? last_frame[y * PLAT_SCREEN_W + x] : 0) | 0xFF000000;
+    for (int y = 0; y < plat_game_h; y++)
+        for (int x = 0; x < plat_game_w; x++) {
+            uint32_t p = (x < last_w && y < last_h) ? last_frame[y * last_w + x] : 0;
+            dst[y * dst_stride + x] = p | 0xFF000000;
+        }
+}
+
+// Where the game screen goes on the device screen: shrunk evenly to fit,
+// centred (black bars on the sides or top/bottom).
+static SDL_FRect fit_rect(void) {
+    float sx = (float)PLAT_SCREEN_W / plat_game_w, sy = (float)PLAT_SCREEN_H / plat_game_h;
+    float s = sx < sy ? sx : sy;
+    float w = plat_game_w * s, h = plat_game_h * s;
+    return (SDL_FRect){ (PLAT_SCREEN_W - w) / 2, (PLAT_SCREEN_H - h) / 2, w, h };
 }
 
 void plat_end_frame(void) {
-    // Keep a copy of every frame for plat_snapshot (cheap at 480x272).
-    read_screen(last_frame, PLAT_SCREEN_W);
-    last_frame_valid = 1;
+    // Keep a copy of every frame for plat_snapshot (and screenshots).
+    read_target(last_frame, plat_game_w, plat_game_h);
+    last_w = plat_game_w;
+    last_h = plat_game_h;
     if (shot_path) {
         frame_no++;
         for (int i = 0; i < nshots; i++) {
             if (shot_frames[i] != frame_no) continue;
             char name[512];
             snprintf(name, sizeof name, shot_path, (int)frame_no); // path may contain %d
-            stbi_write_png(name, PLAT_SCREEN_W, PLAT_SCREEN_H, 4, last_frame, PLAT_SCREEN_W * 4);
+            stbi_write_png(name, last_w, last_h, 4, last_frame, last_w * 4); // full game screen
             if (i == nshots - 1) running = 0;
         }
     }
 
-    // Show the screen texture in the window, scaled by the largest whole number.
+    // Fit the game screen onto the device screen...
+    SDL_SetRenderTarget(renderer, device);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_FRect fit = fit_rect();
+    SDL_RenderCopyF(renderer, game, NULL, &fit);
+
+    // ...and show that in the window, scaled by the largest whole number.
     SDL_SetRenderTarget(renderer, NULL);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
@@ -156,8 +187,10 @@ void plat_end_frame(void) {
     if (scale < 1) scale = 1;
     SDL_Rect dst = { (ww - PLAT_SCREEN_W * scale) / 2, (wh - PLAT_SCREEN_H * scale) / 2,
                      PLAT_SCREEN_W * scale, PLAT_SCREEN_H * scale };
-    SDL_RenderCopy(renderer, screen, NULL, &dst);
+    SDL_RenderCopy(renderer, device, NULL, &dst);
     SDL_RenderPresent(renderer);
+
+    if (shot_path) return; // screenshot runs go as fast as possible
 
     // Hold a steady 60 fps regardless of the monitor's refresh rate.
     Uint64 freq = SDL_GetPerformanceFrequency();

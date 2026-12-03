@@ -41,7 +41,7 @@ Viewport *rgss_get_viewport(mrb_state *mrb, mrb_value v) {
 
 void rgss_viewport_area(Viewport *vp, RRect *out) {
     if (vp) *out = *vp->rect;
-    else *out = (RRect){ 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
+    else *out = (RRect){ 0, 0, plat_game_w, plat_game_h };
 }
 
 static void viewport_draw(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
@@ -57,7 +57,7 @@ static mrb_value viewport_init(mrb_state *mrb, mrb_value self) {
     mrb_value *argv;
     mrb_int argc;
     mrb_get_args(mrb, "*", &argv, &argc);
-    RRect r = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H };
+    RRect r = { 0, 0, plat_game_w, plat_game_h };
     if (argc == 1) r = *rgss_get_rect(mrb, argv[0]);
     else if (argc == 4)
         r = (RRect){ (int)mrb_as_int(mrb, argv[0]), (int)mrb_as_int(mrb, argv[1]),

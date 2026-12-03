@@ -18,7 +18,7 @@ static PlatTexture *frozen_tex;
 static int frozen;
 
 static void draw_frozen(int alpha) {
-    PlatDraw d = { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H,
+    PlatDraw d = { 0, 0, plat_game_w, plat_game_h, 0, 0, plat_game_w, plat_game_h,
                    (unsigned char)alpha, PLAT_BLEND_NORMAL, 0 };
     plat_draw_tex(frozen_tex, &d);
 }
@@ -35,7 +35,7 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
         if (frozen_alpha > 0) draw_frozen(frozen_alpha);
     }
     if (brightness < 255)
-        plat_fill_rect(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, (unsigned)(255 - brightness) << 24);
+        plat_fill_rect(0, 0, plat_game_w, plat_game_h, (unsigned)(255 - brightness) << 24);
     plat_end_frame();
     frame_count++;
     if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
@@ -80,7 +80,7 @@ static mrb_value gfx_fadein(mrb_state *mrb, mrb_value self) {
 }
 
 static mrb_value gfx_freeze(mrb_state *mrb, mrb_value self) {
-    if (!frozen_tex) frozen_tex = plat_tex_create(PLAT_SCREEN_W, PLAT_SCREEN_H);
+    if (!frozen_tex) frozen_tex = plat_tex_create(plat_game_w, plat_game_h);
     if (!frozen_tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory (Graphics.freeze)");
     int stride;
     uint32_t *px = plat_tex_pixels(frozen_tex, &stride); // sets stride: keep separate
@@ -105,7 +105,7 @@ static mrb_value gfx_transition(mrb_state *mrb, mrb_value self) {
 
 // snap_to_bitmap -> a new Bitmap with what's currently on screen.
 static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
-    mrb_value args[2] = { mrb_fixnum_value(PLAT_SCREEN_W), mrb_fixnum_value(PLAT_SCREEN_H) };
+    mrb_value args[2] = { mrb_fixnum_value(plat_game_w), mrb_fixnum_value(plat_game_h) };
     mrb_value bmp = mrb_obj_new(mrb, mrb_class_get(mrb, "Bitmap"), 2, args);
     Bitmap *b = rgss_get_bitmap(mrb, bmp, 0);
     int stride;
@@ -150,10 +150,20 @@ static mrb_value gfx_play_movie(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
-// TODO: decide how the 544x416 game screen maps onto the PSP's 480x272.
-static mrb_value gfx_width(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(PLAT_SCREEN_W); }
-static mrb_value gfx_height(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(PLAT_SCREEN_H); }
-static mrb_value gfx_resize_screen(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
+// The game screen size (default 544x416; scripts may change it up to 640x480).
+static mrb_value gfx_width(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(plat_game_w); }
+static mrb_value gfx_height(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(plat_game_h); }
+static mrb_value gfx_resize_screen(mrb_state *mrb, mrb_value self) {
+    mrb_int w, h;
+    mrb_get_args(mrb, "ii", &w, &h);
+    plat_set_game_size(clamp_int((int)w, 1, PLAT_GAME_MAX_W), clamp_int((int)h, 1, PLAT_GAME_MAX_H));
+    if (frozen_tex) { // the frozen image must match the new size
+        plat_tex_destroy(frozen_tex);
+        frozen_tex = NULL;
+        frozen = 0;
+    }
+    return mrb_nil_value();
+}
 
 void rgss_init_graphics(mrb_state *mrb) {
     struct RClass *m = mrb_define_module(mrb, "Graphics");

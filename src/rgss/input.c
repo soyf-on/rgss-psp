@@ -35,7 +35,7 @@ static int tick;
 // Developer option: rgss_input.txt in the game folder scripts button presses
 // for automated tests, one per line: "<frame> <RGSS button> [frames held]",
 // e.g. "200 C" presses confirm on the 200th Input.update.
-#define MAX_SCRIPTED 64
+#define MAX_SCRIPTED 2048
 static struct { int frame, key, len; } scripted[MAX_SCRIPTED];
 static int nscripted;
 

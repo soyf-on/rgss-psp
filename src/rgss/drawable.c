@@ -54,10 +54,11 @@ void rgss_render_all(mrb_state *mrb) {
 // --- Clip stack ------------------------------------------------------------
 
 #define CLIP_DEPTH 8
-static RRect clips[CLIP_DEPTH] = { { 0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H } };
-static int clip_top; // clips[0] is the whole screen
+static RRect clips[CLIP_DEPTH];
+static int clip_top; // clips[0] is the whole game screen
 
 void rgss_clip_push(int x, int y, int w, int h) {
+    clips[0] = (RRect){ 0, 0, plat_game_w, plat_game_h };
     RRect c = clips[clip_top];
     int x2 = x + w < c.x + c.width ? x + w : c.x + c.width;
     int y2 = y + h < c.y + c.height ? y + h : c.y + c.height;

@@ -118,6 +118,11 @@ static inline uint32_t blend_over(uint32_t dst, uint32_t src, int opacity) {
 static inline int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static inline double clamp_dbl(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+// Finds a file like Windows does, ignoring letter case ("Iconset" finds
+// IconSet.png's base name). Returns `path` itself if it exists as written,
+// else the real path written into buf, else NULL.
+const char *rgss_find_path(const char *path, char *buf, size_t bufsize);
+
 // Raise RGSSError("disposed <what>").
 void rgss_raise_disposed(mrb_state *mrb, const char *what);
 
