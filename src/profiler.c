@@ -34,7 +34,7 @@ unsigned rgss_frames_total(void);
 static int report_lines = 30;
 static unsigned start_frame; // desktop: RGSS_PROFILE=<frame> samples from that frame on
 static unsigned samples, native_samples, frame_samples;
-static mrb_sym sym_update, sym_boot_update, sym_initialize; // Graphics.update and its alias
+static mrb_sym sym_update, sym_boot_update, sym_initialize, sym_new; // Graphics.update and its alias
 
 static Entry *slot(const struct RProc *proc, mrb_sym mid) {
     unsigned h = (unsigned)(((uintptr_t)proc >> 4) * 2654435761u) ^ (mid * 40503u);
@@ -78,7 +78,10 @@ static void take_sample(void) {
         if (top) {
             e->self++; top = 0;
             // Who creates objects: [C]#initialize credited to new's caller.
-            if (!ci->proc && ci->mid == sym_initialize && ci - 2 >= base) {
+            if (ci->mid == sym_new && ci - 1 >= base) { // allocation itself (Class#new)
+                Entry *w = slot(NEW_CALLER_MARKER, ci[-1].mid);
+                if (w) w->self++;
+            } else if (!ci->proc && ci->mid == sym_initialize && ci - 2 >= base) {
                 Entry *w = slot(NEW_CALLER_MARKER, ci[-2].mid);
                 if (w) w->self++;
             }
@@ -117,6 +120,7 @@ void profiler_start(mrb_state *mrb) {
 #endif
     sym_update = mrb_intern_lit(mrb, "update");
     sym_initialize = mrb_intern_lit(mrb, "initialize");
+    sym_new = mrb_intern_lit(mrb, "new");
     sym_boot_update = mrb_intern_lit(mrb, "__psp_boot_update");
     prof_mrb = mrb;
 #ifdef PSP
@@ -195,7 +199,7 @@ static int by_total(const void *a, const void *b) { return (int)((const Entry *)
 
 static void name_of(mrb_state *mrb, const Entry *e, char *buf, size_t n) {
     const char *file = "?";
-    if (e->proc == NEW_CALLER_MARKER) file = "[C initialize, from .new in]";
+    if (e->proc == NEW_CALLER_MARKER) file = "[object creation, in]";
     else if (e->proc == C_ANON_MARKER) file = "[C, nameless, called from]";
     else if (e->cfunc) file = "[C]";
     else if (e->file) file = mrb_sym_name(mrb, e->file);

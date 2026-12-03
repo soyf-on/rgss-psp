@@ -54,8 +54,101 @@ RUBY
   end
 end
 
+# Game_Map: one scroll_type read instead of two (called for every character
+# on screen, several times per frame).
+__rgss_speedup(<<'RUBY') do
+  def loop_horizontal?
+    @map.scroll_type == 2 || @map.scroll_type == 3
+  end
+RUBY
+  Game_Map.class_eval do
+    def loop_horizontal?
+      t = @map.scroll_type
+      t == 2 || t == 3
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def loop_vertical?
+    @map.scroll_type == 1 || @map.scroll_type == 3
+  end
+RUBY
+  Game_Map.class_eval do
+    def loop_vertical?
+      t = @map.scroll_type
+      t == 1 || t == 3
+    end
+  end
+end
+
+# Game_CharacterBase: x ** 2 and abs are method calls; d * d is one opcode.
+__rgss_speedup(<<'RUBY') do
+  def jump_height
+    (@jump_peak * @jump_peak - (@jump_count - @jump_peak).abs ** 2) / 2
+  end
+RUBY
+  Game_CharacterBase.class_eval do
+    def jump_height
+      d = @jump_count - @jump_peak
+      (@jump_peak * @jump_peak - d * d) / 2
+    end
+  end
+end
+
+# Game_Followers: hands the block straight to the array instead of wrapping
+# it in a second block.
+__rgss_speedup(<<'RUBY') do
+  def each
+    @data.each {|follower| yield follower } if block_given?
+  end
+RUBY
+  Game_Followers.class_eval do
+    def each(&block)
+      @data.each(&block) if block
+    end
+  end
+end
+
+# Spriteset_Weather: called every frame; adds/removes sprites only when the
+# count changes, without running two empty `times` loops.
+__rgss_speedup(<<'RUBY') do
+  def power=(power)
+    @power = power
+    (sprite_max - @sprites.size).times { add_sprite }
+    (@sprites.size - sprite_max).times { remove_sprite }
+  end
+RUBY
+  Spriteset_Weather.class_eval do
+    def power=(power)
+      @power = power
+      n = sprite_max - @sprites.size
+      n.times { add_sprite } if n > 0
+      n = @sprites.size - sprite_max
+      n.times { remove_sprite } if n > 0
+    end
+  end
+end
+
+# Scene_Base: the same loop in C (src/rgss/script.c).
+__rgss_speedup(<<'RUBY') do
+  def update_all_windows
+    instance_variables.each do |varname|
+      ivar = instance_variable_get(varname)
+      ivar.update if ivar.is_a?(Window)
+    end
+  end
+RUBY
+  Scene_Base.class_eval do
+    def update_all_windows
+      __rgss_update_all_windows
+    end
+  end
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
+  return if __rgss_speedups_off?
   $__rgss_speedups.each do |entry|
     crlf, lf, install = entry
     next unless code.include?(crlf) || code.include?(lf)
