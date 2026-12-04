@@ -39,6 +39,8 @@ static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_BYTES / 4];
 static int gpu_pending;
 static int in_frame;             // between plat_begin_frame and plat_end_frame
 static void free_deferred(void); // see plat_tex_destroy
+static void arena_init(void);    // big-texture region (see tex_alloc)
+static int in_arena(const void *p);
 static unsigned long last_swap_us;
 unsigned long plat_wait_us; // time spent waiting for the GPU / display (stats)
 volatile int plat_waiting;
@@ -72,6 +74,7 @@ typedef struct { unsigned int color; short x, y, z; } ColorVertex;
 typedef struct { float u, v; float x, y, z; } TexVertex;
 
 struct PlatTexture {
+    struct PlatTexture *prev, *next; // live textures (for compaction)
     int w, h, stride;
     uint32_t *px;     // 32-bit pixels, or NULL for a 16-bit texture
     uint16_t *px16;   // 16-bit (5551) pixels
@@ -230,6 +233,8 @@ int plat_init(void) {
         fclose(mf);
     }
 
+    arena_init();
+
     FILE *tf = fopen("rgss_trace.txt", "r");
     if (tf) {
         plat_trace = 1;
@@ -381,6 +386,169 @@ void plat_clip_reset(void) {
 static int tex_bytes(PlatTexture *t) { return t->stride * t->h * (t->px ? 4 : 2); }
 static void *tex_mem(PlatTexture *t) { return t->px ? (void *)t->px : (void *)t->px16; }
 
+// --- Texture memory --------------------------------------------------------
+// Big images need one unbroken block (a 960x1152 animation sheet: 4.4 MB).
+// After a while the heap can have plenty free but only in smaller pieces.
+// Then, between frames, texture pixels are moved down into free space below
+// them, which merges the free pieces higher up, and the allocation is tried
+// again. (Textures are only reached through their PlatTexture, so moving
+// their pixels is safe once the GPU has finished with them.)
+static PlatTexture *live_textures;
+
+static void tex_link(PlatTexture *t) {
+    t->prev = NULL;
+    t->next = live_textures;
+    if (live_textures) live_textures->prev = t;
+    live_textures = t;
+}
+
+static void tex_unlink(PlatTexture *t) {
+    if (t->prev) t->prev->next = t->next;
+    else if (live_textures == t) live_textures = t->next;
+    if (t->next) t->next->prev = t->prev;
+    t->prev = t->next = NULL;
+}
+
+static size_t tex_size(PlatTexture *t) { return (size_t)t->stride * t->h * (t->px ? 4 : 2); }
+
+static int by_address_desc(const void *a, const void *b) {
+    uintptr_t x = (uintptr_t)tex_mem(*(PlatTexture *const *)a), y = (uintptr_t)tex_mem(*(PlatTexture *const *)b);
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static int compact_textures(void) {
+    if (in_frame) return 0; // the frame being built points at the current addresses
+    if (gpu_pending) sceGuSync(0, 0);
+    free_deferred();
+    static PlatTexture *list[2048];
+    int n = 0;
+    for (PlatTexture *t = live_textures; t && n < 2048; t = t->next) list[n++] = t;
+    qsort(list, n, sizeof *list, by_address_desc); // highest first: frees the top of the heap
+    int moved = 0;
+    for (int i = 0; i < n; i++) {
+        PlatTexture *t = list[i];
+        void *old = tex_mem(t);
+        if (in_arena(old)) continue; // the region has its own compaction
+        size_t size = tex_size(t);
+        void *q = memalign(16, size);
+        if (!q) continue;
+        if ((uintptr_t)q < (uintptr_t)old) {
+            memcpy(q, old, size);
+            free(old);
+            if (t->px) t->px = q; else t->px16 = q;
+            t->dirty = 1; // written back from the CPU cache before the GPU reads it
+            moved++;
+        } else {
+            free(q);
+        }
+    }
+    struct mallinfo mi = mallinfo();
+    printf("[memory] compacted: moved %d of %d textures, free in heap %d KB\n", moved, n, mi.fordblks / 1024);
+    return moved;
+}
+
+// --- Big-texture region ----------------------------------------------------
+// Moving textures around in the shared heap isn't always enough: the Ruby
+// side's objects sit between them too. So big textures (from ARENA_MIN up)
+// get a region of their own, reserved at startup, where nothing else lives:
+// when it has enough room but not in one piece, its textures are slid down
+// to close the gaps. If it's full, the shared heap is used as before.
+#define ARENA_BYTES (14 * 1024 * 1024)
+#define ARENA_MIN (256 * 1024)
+#define ARENA_MAX_BLOCKS 512
+typedef struct { uint8_t *p; size_t size; PlatTexture *owner; } ArenaBlock;
+static uint8_t *arena;
+static size_t arena_size;
+static ArenaBlock blocks[ARENA_MAX_BLOCKS]; // in address order
+static int nblocks;
+
+static void arena_init(void) {
+    for (size_t size = ARENA_BYTES; size >= 4 * 1024 * 1024 && !arena; size -= 2 * 1024 * 1024) {
+        arena = memalign(64, size);
+        if (arena) arena_size = size;
+    }
+    printf("[memory] big-texture region: %u KB\n", (unsigned)(arena_size / 1024));
+}
+
+static int in_arena(const void *p) {
+    return arena && (const uint8_t *)p >= arena && (const uint8_t *)p < arena + arena_size;
+}
+
+static void arena_compact(void) {
+    uint8_t *cursor = arena;
+    for (int i = 0; i < nblocks; i++) {
+        ArenaBlock *b = &blocks[i];
+        if (b->p != cursor) {
+            memmove(cursor, b->p, b->size);
+            PlatTexture *t = b->owner;
+            if (t) {
+                if ((uint8_t *)t->px == b->p) t->px = (uint32_t *)cursor;
+                else if ((uint8_t *)t->px16 == b->p) t->px16 = (uint16_t *)cursor;
+                t->dirty = 1; // written back from the CPU cache before the GPU reads it
+            }
+            b->p = cursor;
+        }
+        cursor += b->size;
+    }
+}
+
+static void *arena_alloc(size_t size, PlatTexture *owner) {
+    if (!arena || nblocks >= ARENA_MAX_BLOCKS) return NULL;
+    size = (size + 63) & ~(size_t)63;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uint8_t *end = arena;
+        size_t used = 0;
+        for (int i = 0; i <= nblocks; i++) {
+            uint8_t *next = i < nblocks ? blocks[i].p : arena + arena_size;
+            if ((size_t)(next - end) >= size) { // a gap that fits
+                memmove(&blocks[i + 1], &blocks[i], (size_t)(nblocks - i) * sizeof *blocks);
+                blocks[i] = (ArenaBlock){ end, size, owner };
+                nblocks++;
+                return end;
+            }
+            if (i < nblocks) { end = blocks[i].p + blocks[i].size; used += blocks[i].size; }
+        }
+        // Enough room in total but not in one piece: close the gaps (only
+        // between frames, once the GPU is done with the textures).
+        if (attempt || arena_size - used < size || in_frame) return NULL;
+        if (gpu_pending) sceGuSync(0, 0);
+        free_deferred();
+        arena_compact();
+        printf("[memory] big-texture region compacted\n");
+    }
+    return NULL;
+}
+
+static void arena_free(void *p) {
+    for (int i = 0; i < nblocks; i++)
+        if (blocks[i].p == p) {
+            memmove(&blocks[i], &blocks[i + 1], (size_t)(nblocks - i - 1) * sizeof *blocks);
+            nblocks--;
+            return;
+        }
+}
+
+// The owner no longer uses this block (it's waiting to be freed).
+static void arena_disown(void *p) {
+    for (int i = 0; i < nblocks; i++)
+        if (blocks[i].p == p) blocks[i].owner = NULL;
+}
+
+static void tex_free(void *p) {
+    if (!p) return;
+    if (in_arena(p)) arena_free(p);
+    else free(p);
+}
+
+// Texture pixel memory: big ones in the region, others (or when it's full)
+// in the heap, compacting if needed.
+static void *tex_alloc(size_t size, PlatTexture *owner) {
+    void *p = size >= ARENA_MIN ? arena_alloc(size, owner) : NULL;
+    if (!p) p = memalign(16, size);
+    for (int pass = 0; !p && pass < 3 && compact_textures() > 0; pass++) p = memalign(16, size);
+    return p;
+}
+
 PlatTexture *plat_tex_create16(int w, int h) {
     PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
@@ -390,13 +558,14 @@ PlatTexture *plat_tex_create16(int w, int h) {
     t->h = h;
     t->stride = (w + 15) & ~15;
     size_t size = (size_t)t->stride * h * 2;
-    t->px16 = memalign(16, size);
+    t->px16 = tex_alloc(size, t);
     if (!t->px16) {
         free(t);
         return NULL;
     }
     memset(t->px16, 0, size);
     t->dirty = 1;
+    tex_link(t);
     return t;
 }
 
@@ -416,7 +585,7 @@ PlatTexture *plat_tex_create(int w, int h) {
     t->h = h;
     t->stride = (w + 15) & ~15; // GU buffer widths must be a multiple of a few pixels
     size_t size = (size_t)t->stride * h * 4;
-    t->px = memalign(16, size);
+    t->px = tex_alloc(size, t);
     if (!t->px) {
         free(t);
         return NULL;
@@ -424,6 +593,7 @@ PlatTexture *plat_tex_create(int w, int h) {
     memset(t->px, 0, size);
     t->dirty = 1;
     t->version = 0;
+    tex_link(t);
     return t;
 }
 
@@ -437,7 +607,7 @@ static void free_deferred(void) {
     while (deferred_list) {
         Deferred *d = deferred_list;
         deferred_list = d->next;
-        free(d->px);
+        tex_free(d->px);
         free(d->t); // NULL for a converted texture's old 16-bit pixels
         free(d);
     }
@@ -445,11 +615,13 @@ static void free_deferred(void) {
 
 void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
+    tex_unlink(t);
     Deferred *d = malloc(sizeof *d);
     if (!d) { // can't queue it: only safe to free right away between frames
-        if (!in_frame) { sceGuSync(0, 0); free(tex_mem(t)); free(t); }
+        if (!in_frame) { sceGuSync(0, 0); tex_free(tex_mem(t)); free(t); }
         return;
     }
+    if (in_arena(tex_mem(t))) arena_disown(tex_mem(t));
     *d = (Deferred){ deferred_list, tex_mem(t), t };
     deferred_list = d;
 }
@@ -462,8 +634,9 @@ void plat_collect(void) {
 
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
     if (!t->px) { // 16-bit: convert to 32-bit for CPU drawing
-        uint32_t *px = memalign(16, (size_t)t->stride * t->h * 4);
+        uint32_t *px = tex_alloc((size_t)t->stride * t->h * 4, t);
         if (px) {
+            if (in_arena(t->px16)) arena_disown(t->px16);
             for (long i = 0; i < (long)t->stride * t->h; i++) px[i] = plat_px_from16(t->px16[i]);
             Deferred *d = malloc(sizeof *d); // the GPU may still read the old pixels
             if (d) {
