@@ -89,6 +89,7 @@ static unsigned long next_due; // when the next frame should be shown
 static int skipped;
 
 static int skip_this_frame(void) {
+    if (plat_deterministic) return 0;
     unsigned long now = plat_time_us();
     if (!next_due || now > next_due + 6 * FRAME_US) next_due = now; // too far behind: start over
     next_due += FRAME_US;

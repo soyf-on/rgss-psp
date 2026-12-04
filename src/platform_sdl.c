@@ -59,6 +59,7 @@ unsigned long plat_time_us(void) {
 }
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
+int plat_deterministic;
 static long shot_frames[64], frame_no;
 static int nshots;
 
@@ -115,6 +116,7 @@ int plat_init(void) {
                                            SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
     next_frame = SDL_GetPerformanceCounter();
     shot_path = getenv("RGSS_SHOT");
+    plat_deterministic = shot_path != NULL;
     const char *fr = getenv("RGSS_SHOT_FRAME");
     if (!fr) fr = "120";
     while (*fr && nshots < 64) {

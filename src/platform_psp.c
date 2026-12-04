@@ -38,6 +38,7 @@ static unsigned int __attribute__((aligned(16))) gu_list[GU_LIST_BYTES / 4];
 // plat_begin_frame waits for it (finish_previous) and shows the result.
 static int gpu_pending;
 static int in_frame;             // between plat_begin_frame and plat_end_frame
+int plat_deterministic;
 static void free_deferred(void); // see plat_tex_destroy
 static void arena_init(void);    // big-texture region (see tex_alloc)
 static int in_arena(const void *p);

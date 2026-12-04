@@ -58,6 +58,10 @@ extern unsigned long plat_wait_us;
 // Nonzero while the main thread is blocked waiting for the GPU/display.
 extern volatile int plat_waiting;
 
+// Nonzero for test runs that must give the same result every time (desktop
+// screenshot mode): no frame skipping, which depends on real time.
+extern int plat_deterministic;
+
 // Prints memory use to the log (for crash reports).
 void plat_report_memory(void);
 // Trace mode (a file rgss_trace.txt in the game folder): every file load and
