@@ -309,6 +309,51 @@ RUBY
   __rgss_install_native(Game_Event, :near_the_screen?)
 end
 
+# Sprite_Character's per-frame copying from its character, in C. The
+# character's attribute readers are recorded here (the default script's
+# attr_readers); the native code reads the instance variables only while a
+# character's reader is still that one.
+__rgss_note_original(Sprite, :src_rect)
+__rgss_speedup("  attr_reader   :bush_depth               # 茂み深さ\n") do
+  %i[tile_id character_name character_index pattern direction opacity blend_type
+     bush_depth transparent].each { |a| __rgss_note_original(Game_CharacterBase, a) }
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_src_rect
+    if @tile_id == 0
+      index = @character.character_index
+      pattern = @character.pattern < 3 ? @character.pattern : 1
+      sx = (index % 4 * 3 + pattern) * @cw
+      sy = (index / 4 * 4 + (@character.direction - 2) / 2) * @ch
+      self.src_rect.set(sx, sy, @cw, @ch)
+    end
+  end
+RUBY
+  __rgss_install_native(Sprite_Character, :update_src_rect)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_other
+    self.opacity = @character.opacity
+    self.blend_type = @character.blend_type
+    self.bush_depth = @character.bush_depth
+    self.visible = !@character.transparent
+  end
+RUBY
+  __rgss_install_native(Sprite_Character, :update_other)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def graphic_changed?
+    @tile_id != @character.tile_id ||
+    @character_name != @character.character_name ||
+    @character_index != @character.character_index
+  end
+RUBY
+  __rgss_install_native(Sprite_Character, :graphic_changed?)
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?

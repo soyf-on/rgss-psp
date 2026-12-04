@@ -30,6 +30,9 @@ enum {
     O_SHIFT_Y, O_JUMP_H, O_OBJ_CHAR,                    // Game_CharacterBase
     O_MAP_W, O_MAP_H, O_MAP_SCROLL,                     // RPG::Map
     O_GFX_W, O_GFX_H,                                   // Graphics
+    // Game_CharacterBase attribute readers
+    A_TILE_ID, A_CHAR_NAME, A_CHAR_INDEX, A_PATTERN, A_DIRECTION, A_OPACITY, A_BLEND, A_BUSH, A_TRANSPARENT,
+    O_SRC_RECT,                                         // Sprite#src_rect
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -39,6 +42,8 @@ static const char *const slot_names[O_COUNT] = {
     "shift_y", "jump_height", "object_character?",
     "map_width", "map_height", "map_scroll_type",
     "gfx_width", "gfx_height",
+    "tile_id", "character_name", "character_index", "pattern", "direction", "opacity", "blend_type",
+    "bush_depth", "transparent", "src_rect",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
@@ -250,6 +255,80 @@ static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
     return mrb_funcall_argv(mrb, self, sym_ruby_near_the_screen, argc, args);
 }
 
+// --- Sprite_Character -------------------------------------------------------
+
+// character.<attribute>: the instance variable if the reader is the original.
+static mrb_sym attr_iv[O_COUNT]; // "@name" for the attribute slots
+static mrb_value attr(mrb_state *mrb, mrb_value obj, int slot) {
+    if (is_original(mrb, obj, slot)) return mrb_iv_get(mrb, obj, attr_iv[slot]);
+    return mrb_funcall_argv(mrb, obj, orig_mid[slot], 0, NULL);
+}
+
+static mrb_int floor_mod(mrb_int a, mrb_int b) { mrb_int m = a % b; return (m != 0 && (m < 0) != (b < 0)) ? m + b : m; }
+
+static mrb_sym sym_character, sym_cw, sym_ch, sym_character_index, sym_set, sym_opacity_set, sym_blend_set,
+    sym_bush_set, sym_visible_set, sym_ruby_update_src_rect;
+
+// Sprite_Character#update_src_rect:
+//   if @tile_id == 0
+//     index = @character.character_index
+//     pattern = @character.pattern < 3 ? @character.pattern : 1
+//     sx = (index % 4 * 3 + pattern) * @cw
+//     sy = (index / 4 * 4 + (@character.direction - 2) / 2) * @ch
+//     self.src_rect.set(sx, sy, @cw, @ch)
+//   end
+static mrb_value update_src_rect(mrb_state *mrb, mrb_value self) {
+    mrb_value tile = mrb_iv_get(mrb, self, sym_tile_id);
+    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    if (mrb_integer_p(tile) && is_original(mrb, ch, A_CHAR_INDEX) && is_original(mrb, ch, A_PATTERN) &&
+        is_original(mrb, ch, A_DIRECTION) && is_original(mrb, self, O_SRC_RECT)) {
+        if (mrb_integer(tile) != 0) return mrb_nil_value();
+        mrb_value index = attr(mrb, ch, A_CHAR_INDEX), pattern = attr(mrb, ch, A_PATTERN);
+        mrb_value dir = attr(mrb, ch, A_DIRECTION), cw = mrb_iv_get(mrb, self, sym_cw), chh = mrb_iv_get(mrb, self, sym_ch);
+        if (mrb_integer_p(index) && mrb_integer_p(pattern) && mrb_integer_p(dir) && mrb_integer_p(cw) && mrb_integer_p(chh)) {
+            mrb_int i = mrb_integer(index), pt = mrb_integer(pattern) < 3 ? mrb_integer(pattern) : 1;
+            mrb_int sx = (floor_mod(i, 4) * 3 + pt) * mrb_integer(cw);
+            mrb_int sy = (int_div(i, 4) * 4 + int_div(mrb_integer(dir) - 2, 2)) * mrb_integer(chh);
+            mrb_value rect = mrb_funcall_argv(mrb, self, orig_mid[O_SRC_RECT], 0, NULL);
+            mrb_value args[4] = { mrb_int_value(mrb, sx), mrb_int_value(mrb, sy), cw, chh };
+            return mrb_funcall_argv(mrb, rect, sym_set, 4, args);
+        }
+    }
+    return mrb_funcall_argv(mrb, self, sym_ruby_update_src_rect, 0, NULL);
+}
+
+// Sprite_Character#update_other:
+//   self.opacity = @character.opacity
+//   self.blend_type = @character.blend_type
+//   self.bush_depth = @character.bush_depth
+//   self.visible = !@character.transparent
+static mrb_value update_other(mrb_state *mrb, mrb_value self) {
+    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    mrb_value v;
+    v = attr(mrb, ch, A_OPACITY);
+    mrb_funcall_argv(mrb, self, sym_opacity_set, 1, &v);
+    v = attr(mrb, ch, A_BLEND);
+    mrb_funcall_argv(mrb, self, sym_blend_set, 1, &v);
+    v = attr(mrb, ch, A_BUSH);
+    mrb_funcall_argv(mrb, self, sym_bush_set, 1, &v);
+    v = mrb_bool_value(!mrb_test(attr(mrb, ch, A_TRANSPARENT)));
+    return mrb_funcall_argv(mrb, self, sym_visible_set, 1, &v);
+}
+
+// Sprite_Character#graphic_changed?:
+//   @tile_id != @character.tile_id ||
+//   @character_name != @character.character_name ||
+//   @character_index != @character.character_index
+static mrb_value graphic_changed_fast(mrb_state *mrb, mrb_value self) {
+    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    if (!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_tile_id), attr(mrb, ch, A_TILE_ID))) return mrb_true_value();
+    if (!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_character_name), attr(mrb, ch, A_CHAR_NAME))) return mrb_true_value();
+    return mrb_bool_value(!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_character_index), attr(mrb, ch, A_CHAR_INDEX)));
+}
+static mrb_value graphic_changed(mrb_state *mrb, mrb_value self) {
+    return checked(mrb, self, graphic_changed_fast(mrb, self), TRUE, mrb_intern_lit(mrb, "__rgss_ruby_graphic_changed?"), 0, NULL);
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -315,6 +394,9 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "screen_x", screen_x, MRB_ARGS_NONE() },
         { "screen_y", screen_y, MRB_ARGS_NONE() },
         { "near_the_screen?", near_the_screen, MRB_ARGS_OPT(2) },
+        { "update_src_rect", update_src_rect, MRB_ARGS_NONE() },
+        { "update_other", update_other, MRB_ARGS_NONE() },
+        { "graphic_changed?", graphic_changed, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
     for (size_t i = 0; i < sizeof natives / sizeof natives[0]; i++) {
@@ -334,8 +416,15 @@ void rgss_init_speedups(mrb_state *mrb) {
         "pos?", "pos_nt?", "starting", "adjust_x", "adjust_y", "loop_horizontal?", "loop_vertical?",
         "width", "height", "screen_tile_x", "screen_tile_y", "shift_y", "jump_height",
         "object_character?", "width", "height", "scroll_type", "width", "height",
+        "tile_id", "character_name", "character_index", "pattern", "direction", "opacity", "blend_type",
+        "bush_depth", "transparent", "src_rect",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
+    for (int i = A_TILE_ID; i <= A_TRANSPARENT; i++) {
+        char iv[40];
+        snprintf(iv, sizeof iv, "@%s", real_names[i]);
+        attr_iv[i] = mrb_intern_cstr(mrb, iv);
+    }
 #define S(v, s) v = mrb_intern_lit(mrb, s)
     S(sym_x, "@x"); S(sym_y, "@y"); S(sym_through, "@through"); S(sym_starting_iv, "@starting");
     S(sym_real_x, "@real_x"); S(sym_real_y, "@real_y"); S(sym_display_x, "@display_x");
@@ -344,6 +433,9 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_jump_count, "@jump_count"); S(sym_jump_peak, "@jump_peak"); S(sym_game_map, "$game_map");
     S(sym_ruby_screen_x, "__rgss_ruby_screen_x"); S(sym_ruby_screen_y, "__rgss_ruby_screen_y");
     S(sym_ruby_near_the_screen, "__rgss_ruby_near_the_screen?");
+    S(sym_character, "@character"); S(sym_cw, "@cw"); S(sym_ch, "@ch"); S(sym_character_index, "@character_index");
+    S(sym_set, "set"); S(sym_opacity_set, "opacity="); S(sym_blend_set, "blend_type="); S(sym_bush_set, "bush_depth=");
+    S(sym_visible_set, "visible="); S(sym_ruby_update_src_rect, "__rgss_ruby_update_src_rect");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
