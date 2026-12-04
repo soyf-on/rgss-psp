@@ -210,9 +210,18 @@ static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
     int stride;
     uint32_t *px = rgss_bitmap_write(b, 0, 0, plat_game_w, plat_game_h, &stride);
     if (!px) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory for snap_to_bitmap");
-    for (int y = 0; y < plat_game_h; y++)
-        for (int x = 0; x < plat_game_w; x++)
-            px[y * stride + x] = dev[(y * PLAT_SCREEN_H / plat_game_h) * PLAT_SCREEN_W + x * PLAT_SCREEN_W / plat_game_w];
+    // Evenly scaled, the inverse of the field layer's mapping: shown as a
+    // background (which covers the screen), it looks exactly like the screen
+    // did. Rows past the screen's top/bottom repeat its edge.
+    float s, ox, oy;
+    rgss_field_mapping(&s, &ox, &oy);
+    for (int y = 0; y < plat_game_h; y++) {
+        int dy = clamp_int((int)(y * s + oy), 0, PLAT_SCREEN_H - 1);
+        for (int x = 0; x < plat_game_w; x++) {
+            int dx = clamp_int((int)(x * s + ox), 0, PLAT_SCREEN_W - 1);
+            px[y * stride + x] = dev[dy * PLAT_SCREEN_W + dx];
+        }
+    }
     plat_tex_dirty(b->tex);
     return bmp;
 }
@@ -231,6 +240,14 @@ static mrb_value gfx_message_position(mrb_state *mrb, mrb_value self) {
     mrb_get_args(mrb, "i", &p);
     rgss_set_message_position((int)p);
     return mrb_nil_value();
+}
+
+// Graphics.__popup_mode = bool: small windows/sprites shown bigger (drawable.c).
+static mrb_value gfx_popup_mode(mrb_state *mrb, mrb_value self) {
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    rgss_set_popup_mode(mrb_test(v));
+    return v;
 }
 
 // Graphics.__camera(x, y): where the player is (game coordinates), for the
@@ -311,6 +328,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "play_movie", gfx_play_movie, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "__camera", gfx_camera, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, m, "__message_position", gfx_message_position, MRB_ARGS_REQ(1));
+    mrb_define_module_function(mrb, m, "__popup_mode=", gfx_popup_mode, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "__trace", gfx_trace, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());

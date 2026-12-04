@@ -42,6 +42,13 @@ typedef struct {
 
 static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static int window_bounds(Drawable *d, RRect *out) {
+    Window *w = (Window *)d;
+    if (!w->visible || w->openness == 0) return 0;
+    *out = (RRect){ w->x, w->y, w->width, w->height };
+    return 1;
+}
+
 static void mark_window(mrb_state *mrb, Drawable *d) {
     Window *w = (Window *)d;
     if (w->skin) rgss_mark_bitmap(w->skin);
@@ -106,6 +113,7 @@ static mrb_value window_init(mrb_state *mrb, mrb_value self) {
     w->tone = DATA_PTR(tone);
 
     drawable_link(&w->base, draw_window);
+    w->base.bounds = window_bounds;
     w->base.mark = mark_window;
     return self;
 }

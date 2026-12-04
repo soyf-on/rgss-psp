@@ -141,6 +141,14 @@ static mrb_value vp_set_map_layer(mrb_state *mrb, mrb_value self) {
     return v;
 }
 
+// __field_layer = true: battlefield etc., scaled to cover the screen.
+static mrb_value vp_set_field_layer(mrb_state *mrb, mrb_value self) {
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    get_vp(mrb, self)->base.layer = mrb_test(v) ? LAYER_FIELD : LAYER_UI;
+    return v;
+}
+
 void rgss_init_viewport(mrb_state *mrb) {
     struct RClass *c = mrb_define_class(mrb, "Viewport", mrb->object_class);
     MRB_SET_INSTANCE_TT(c, MRB_TT_DATA);
@@ -154,4 +162,5 @@ void rgss_init_viewport(mrb_state *mrb) {
     mrb_define_method(mrb, c, #name "=", vp_set_##name, MRB_ARGS_REQ(1));
     ACC(rect) ACC(color) ACC(tone) ACC(z) ACC(ox) ACC(oy) ACC(visible)
     mrb_define_method(mrb, c, "__map_layer=", vp_set_map_layer, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, c, "__field_layer=", vp_set_field_layer, MRB_ARGS_REQ(1));
 }

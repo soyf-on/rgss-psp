@@ -145,6 +145,7 @@ typedef struct {
     unsigned char alpha;    // 0-255, multiplies the texture's own alpha
     unsigned char blend;    // PLAT_BLEND_*
     unsigned char mirror;   // flip horizontally
+    unsigned tint;          // 0xAARRGGBB: blend the image towards this colour by AA/255 (Sprite#color); 0 = none
 } PlatDraw;
 
 void plat_draw_tex(PlatTexture *t, const PlatDraw *d);

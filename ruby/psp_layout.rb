@@ -5,11 +5,15 @@
 # Spriteset_Map structure.
 
 def __rgss_install_psp_layout
-  if defined?(Scene_Base) # trace mode: log scene changes
+  if defined?(Scene_Base)
     Scene_Base.class_eval do
       alias_method :__psp_trace_start, :start
       def start
-        Graphics.__trace("scene #{self.class} (map #{$game_map ? $game_map.map_id : '-'})")
+        Graphics.__trace("scene #{self.class} (map #{$game_map ? $game_map.map_id : '-'})") # trace mode
+        # On the map and in battle, small windows and popups are shown bigger
+        # (full menus keep the evenly shrunk layout).
+        Graphics.__popup_mode = (defined?(Scene_Map) && is_a?(Scene_Map)) ||
+                                (defined?(Scene_Battle) && is_a?(Scene_Battle))
         __psp_trace_start
       end
     end
@@ -26,6 +30,7 @@ def __rgss_install_psp_layout
     end
   end
   __rgss_install_message_layout
+  __rgss_install_field_layout
   return unless defined?(Spriteset_Map) && defined?(Game_Player)
 
   Spriteset_Map.class_eval do
@@ -99,6 +104,30 @@ def __rgss_install_message_layout
     def update_placement
       __psp_update_placement
       Graphics.__message_position($game_message.position)
+    end
+  end
+end
+
+# Battlefield (background, enemies, their animations) and menu backgrounds
+# cover the whole PSP screen instead of being shrunk with black bars at the
+# sides; the windows on top keep their own layout.
+def __rgss_install_field_layout
+  if defined?(Spriteset_Battle)
+    Spriteset_Battle.class_eval do
+      alias_method :__psp_battle_create_viewports, :create_viewports
+      def create_viewports
+        __psp_battle_create_viewports
+        @viewport1.__field_layer = true if @viewport1
+      end
+    end
+  end
+  if defined?(Scene_MenuBase)
+    Scene_MenuBase.class_eval do
+      alias_method :__psp_create_background, :create_background
+      def create_background
+        __psp_create_background
+        @background_sprite.__field_layer = true if @background_sprite && !@background_sprite.disposed?
+      end
     end
   end
 end

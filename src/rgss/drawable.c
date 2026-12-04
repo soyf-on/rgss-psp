@@ -68,6 +68,21 @@ static void ui_transform(void) {
 
 static void map_transform(void) { set_transform(1, (float)-cam_x, (float)-cam_y); }
 
+void rgss_field_mapping(float *scale, float *ox, float *oy) {
+    float sx = (float)PLAT_SCREEN_W / plat_game_w, sy = (float)PLAT_SCREEN_H / plat_game_h;
+    float s = sx > sy ? sx : sy;
+    *scale = s;
+    *ox = (PLAT_SCREEN_W - plat_game_w * s) / 2;
+    *oy = (PLAT_SCREEN_H - plat_game_h * s) / 2;
+}
+
+// Battlefield and menu backgrounds: cover the screen (no black side bars).
+static void field_transform(void) {
+    float s, x, y;
+    rgss_field_mapping(&s, &x, &y);
+    set_transform(s, x, y);
+}
+
 static int message_pos = 2;
 void rgss_set_message_position(int pos) { message_pos = pos; }
 
@@ -79,6 +94,33 @@ static void message_transform(void) {
     float extra = PLAT_SCREEN_H - plat_game_h * s; // negative: part of the screen is cut off
     float oy = message_pos == 0 ? 0 : message_pos == 1 ? extra / 2 : extra;
     set_transform(s, (PLAT_SCREEN_W - plat_game_w * s) / 2, oy);
+}
+
+// Popups: a small window or sprite (with the evenly shrunk UI its text would
+// be hard to read) at the message windows' bigger scale, centred on where
+// the UI transform would put it, kept on screen.
+static int popup_mode;
+void rgss_set_popup_mode(int on) { popup_mode = on; }
+
+static int popup_transform(const RRect *r) {
+    if (r->width <= 0 || r->height <= 0) return 0;
+    if (r->width > plat_game_w * 6 / 10 || r->height > plat_game_h * 6 / 10) return 0; // not small
+    float u = (float)PLAT_SCREEN_W / plat_game_w, uy = (float)PLAT_SCREEN_H / plat_game_h;
+    if (uy < u) u = uy;
+    if (u > 1) u = 1;
+    float ux = (PLAT_SCREEN_W - plat_game_w * u) / 2, uyo = (PLAT_SCREEN_H - plat_game_h * u) / 2;
+    float p = (float)PLAT_SCREEN_W / plat_game_w; // the message windows' scale
+    if (p > 1) p = 1;
+    if (p <= u) return 0;
+    float cx = (r->x + r->width / 2.0f) * u + ux, cy = (r->y + r->height / 2.0f) * u + uyo;
+    float left = cx - r->width * p / 2, top = cy - r->height * p / 2;
+    float maxl = PLAT_SCREEN_W - r->width * p, maxt = PLAT_SCREEN_H - r->height * p;
+    if (left > maxl) left = maxl;
+    if (top > maxt) top = maxt;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    set_transform(p, left - r->x * p, top - r->y * p);
+    return 1;
 }
 
 void rgss_visible_area(RRect *out) {
@@ -112,7 +154,13 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
             int layer = order[i]->layer;
             if (map_active && (layer == LAYER_MAP || layer == LAYER_PLANE)) map_transform();
             else if (layer == LAYER_MESSAGE) message_transform();
-            else ui_transform();
+            else if (layer == LAYER_FIELD) field_transform();
+            else {
+                RRect r;
+                Drawable *d = order[i];
+                if (!(popup_mode && layer == LAYER_UI && d->bounds && d->bounds(d, &r) && popup_transform(&r)))
+                    ui_transform();
+            }
             order[i]->draw(mrb, order[i], off_x, off_y);
         }
     } else {

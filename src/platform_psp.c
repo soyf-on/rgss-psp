@@ -706,6 +706,18 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     sceGuTexFilter(one_to_one ? GU_NEAREST : GU_LINEAR, one_to_one ? GU_NEAREST : GU_LINEAR);
 
     float scale_x = ddw / d->sw, scale_y = ddh / d->sh;
+    // A tint is a second pass in the tint colour (texture "blend" mode with
+    // both colours set to it gives that colour, with the texture's alpha
+    // times the tint strength): the image blended towards the colour.
+    int tint_a = (int)(d->tint >> 24) * d->alpha / 255;
+    int passes = tint_a > 0 && d->blend == PLAT_BLEND_NORMAL && list_room(256 + slices * 128) ? 2 : 1;
+    for (int pass = 0; pass < passes; pass++) {
+    if (pass == 1) {
+        unsigned c = argb_to_abgr(d->tint) & 0xFFFFFF;
+        sceGuTexFunc(GU_TFX_BLEND, GU_TCC_RGBA);
+        sceGuTexEnvColor(c);
+        sceGuColor(((unsigned)tint_a << 24) | c);
+    }
     for (int y0 = 0; y0 < d->sh; y0 += SLICE_H) {
         int sh = d->sh - y0 < SLICE_H ? d->sh - y0 : SLICE_H;
         float dy0 = ddy + y0 * scale_y, dy1 = dy0 + sh * scale_y;
@@ -736,6 +748,7 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                            2, 0, v);
         }
+    }
     }
 
     sceGuDisable(GU_TEXTURE_2D);

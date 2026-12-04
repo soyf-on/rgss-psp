@@ -93,23 +93,35 @@ struct Drawable {
     // Screen layout (see drawable.c): LAYER_MAP = the map viewport (shown at
     // full size around the player); LAYER_PLANE = a plane, which follows the
     // map when there is one (fog, parallax); LAYER_MESSAGE = message box and
-    // its name/choice windows (full device width); 0 = everything else (shrunk).
+    // its name/choice windows (full device width); LAYER_FIELD = battlefield
+    // and menu backgrounds (cover the screen); 0 = everything else (shrunk).
     unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
     // Calls rgss_mark_bitmap for every bitmap it shows (memory.c); optional.
     void (*mark)(mrb_state *mrb, Drawable *self);
+    // Its rectangle on the game screen (windows, sprites), for showing small
+    // ones bigger (see popup mode in drawable.c); 0 if not shown. Optional.
+    int (*bounds)(Drawable *self, RRect *out);
 };
 
 // Call once when the object is created / disposed (or freed).
 void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int));
 void drawable_unlink(Drawable *d);
 
-enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3 };
+enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3, LAYER_FIELD = 4 };
+
+// LAYER_FIELD (battlefield, menu backgrounds): the game screen scaled to
+// cover the whole device screen, centred, top and bottom cut off. Gives that
+// mapping: device = game * scale + (ox, oy).
+void rgss_field_mapping(float *scale, float *ox, float *oy);
 
 // Where the message box is (0 top, 1 middle, 2 bottom): message-layer windows
 // are shown bigger, filling the device width, anchored there.
 void rgss_set_message_position(int pos);
+// Popup mode (on the map and in battle): small windows and sprites drawn
+// directly on screen are shown bigger, centred where they'd be.
+void rgss_set_popup_mode(int on);
 
 // Focus point (usually the player) in game screen coordinates; the full-size
 // map view is centred on it as far as the map allows.

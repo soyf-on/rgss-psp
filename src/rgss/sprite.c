@@ -28,6 +28,26 @@ typedef struct Sprite {
 
 static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y);
 
+static int sprite_bounds(Drawable *d, RRect *out) {
+    Sprite *s = (Sprite *)d;
+    if (!s->visible || !s->bitmap || s->opacity == 0 || !s->src_rect) return 0;
+    // Only the part of the source rect that has pixels (a big, mostly blank
+    // bitmap holding a small popup counts as small).
+    Bitmap *b = s->bitmap;
+    if (!b->tex) return 0;
+    int x0 = s->src_rect->x, y0 = s->src_rect->y;
+    int x1 = x0 + s->src_rect->width, y1 = y0 + s->src_rect->height;
+    if (x0 < b->rx) x0 = b->rx;
+    if (y0 < b->ry) y0 = b->ry;
+    if (x1 > b->rx + b->tw) x1 = b->rx + b->tw;
+    if (y1 > b->ry + b->th) y1 = b->ry + b->th;
+    if (x1 <= x0 || y1 <= y0) return 0;
+    *out = (RRect){ s->x + (int)((x0 - s->src_rect->x - s->ox) * s->zoom_x),
+                    s->y + (int)((y0 - s->src_rect->y - s->oy) * s->zoom_y),
+                    (int)((x1 - x0) * s->zoom_x), (int)((y1 - y0) * s->zoom_y) };
+    return 1;
+}
+
 static void mark_sprite(mrb_state *mrb, Drawable *d) {
     Sprite *s = (Sprite *)d;
     if (s->bitmap) rgss_mark_bitmap(s->bitmap);
@@ -80,6 +100,7 @@ static mrb_value sprite_init(mrb_state *mrb, mrb_value self) {
     s->tone = DATA_PTR(t);
 
     drawable_link(&s->base, draw_sprite);
+    s->base.bounds = sprite_bounds;
     s->base.mark = mark_sprite;
     return self;
 }
@@ -239,6 +260,10 @@ static void draw_part(Sprite *s, RRect src, float dx, float dy, int y0, int y1, 
         .dw = src.width * (float)s->zoom_x, .dh = (y1 - y0) * (float)s->zoom_y,
         .alpha = (unsigned char)opacity, .blend = (unsigned char)s->blend_type,
         .mirror = (unsigned char)s->mirror,
+        .tint = s->color && s->color->alpha > 0
+                    ? ((unsigned)s->color->alpha << 24) | ((unsigned)s->color->red << 16) |
+                          ((unsigned)s->color->green << 8) | (unsigned)s->color->blue
+                    : 0,
     };
     rgss_bitmap_draw(s->bitmap, &d);
 }
@@ -269,6 +294,14 @@ static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     draw_part(s, src, dx, dy, bush_from, src.height, s->opacity * s->bush_opacity / 255);
 }
 
+// __field_layer = true: scaled to cover the screen (menu backgrounds).
+static mrb_value sprite_set_field_layer(mrb_state *mrb, mrb_value self) {
+    mrb_value v;
+    mrb_get_args(mrb, "o", &v);
+    get_sprite(mrb, self)->base.layer = mrb_test(v) ? LAYER_FIELD : LAYER_UI;
+    return v;
+}
+
 // __message_layer = true: drawn with the message box (see drawable.c).
 static mrb_value sprite_set_message_layer(mrb_state *mrb, mrb_value self) {
     mrb_value v;
@@ -290,6 +323,7 @@ void rgss_init_sprite(mrb_state *mrb) {
     mrb_define_method(mrb, c, "width", sprite_width, MRB_ARGS_NONE());
     mrb_define_method(mrb, c, "height", sprite_height, MRB_ARGS_NONE());
     mrb_define_method(mrb, c, "__message_layer=", sprite_set_message_layer, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, c, "__field_layer=", sprite_set_field_layer, MRB_ARGS_REQ(1));
 
 #define ACCESSOR(name)                                                         \
     mrb_define_method(mrb, c, #name, sprite_get_##name, MRB_ARGS_NONE());      \
