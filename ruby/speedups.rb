@@ -224,6 +224,21 @@ RUBY
   end
 end
 
+# A1's name window script (common in Japanese VX Ace games): every window
+# runs this each frame, nearly always with no name windows.
+__rgss_speedup(<<'RUBY') do
+  def update_name_window
+    @name_windows.values.each {|window| window.update }
+  end
+RUBY
+  Window_Base.class_eval do
+    def update_name_window
+      return if @name_windows.empty?
+      @name_windows.values.each {|window| window.update }
+    end
+  end
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
