@@ -43,6 +43,7 @@ set(CORE_SOURCES
   src/rgss/marshal.c
   src/rgss/fs.c
   src/rgss/script.c
+  src/rgss/speedups.c
   src/rgss/memory.c
   src/rgss/bitmap.c
   src/rgss/text.c

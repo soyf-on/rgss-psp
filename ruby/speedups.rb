@@ -146,6 +146,84 @@ RUBY
   end
 end
 
+# Game_Map's event searches (passability checks run them for every moving
+# character): native loops in src/rgss/speedups.c. They read @x/@y/@through/
+# @starting directly only while pos?, pos_nt? and starting are still these
+# originals, recorded here when their scripts run.
+__rgss_speedup(<<'RUBY') do
+  def pos?(x, y)
+    @x == x && @y == y
+  end
+RUBY
+  __rgss_note_original(Game_CharacterBase, :pos?)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def pos_nt?(x, y)
+    pos?(x, y) && !@through
+  end
+RUBY
+  __rgss_note_original(Game_CharacterBase, :pos_nt?)
+end
+
+__rgss_speedup("  attr_reader   :starting                 # 起動中フラグ\n") do
+  __rgss_note_original(Game_Event, :starting) if defined?(Game_Event)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def events_xy(x, y)
+    @events.values.select {|event| event.pos?(x, y) }
+  end
+RUBY
+  Game_Map.class_eval do
+    def events_xy(x, y)
+      __rgss_events_at(@events, x, y, false)
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def events_xy_nt(x, y)
+    @events.values.select {|event| event.pos_nt?(x, y) }
+  end
+RUBY
+  Game_Map.class_eval do
+    def events_xy_nt(x, y)
+      __rgss_events_at(@events, x, y, true)
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def any_event_starting?
+    @events.values.any? {|event| event.starting }
+  end
+RUBY
+  Game_Map.class_eval do
+    def any_event_starting?
+      !__rgss_events_starting(@events).nil?
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def setup_starting_map_event
+    event = @events.values.find {|event| event.starting }
+    event.clear_starting_flag if event
+    @interpreter.setup(event.list, event.id) if event
+    event
+  end
+RUBY
+  Game_Map.class_eval do
+    def setup_starting_map_event
+      event = __rgss_events_starting(@events)
+      event.clear_starting_flag if event
+      @interpreter.setup(event.list, event.id) if event
+      event
+    end
+  end
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
