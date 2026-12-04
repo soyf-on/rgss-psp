@@ -26,6 +26,7 @@ RUBY
       @tile_id > 0 || @character_name.getbyte(0) == 33 # '!'
     end
   end
+  __rgss_note_original(Game_CharacterBase, :object_character?)
 end
 
 # Game_Map: looks through every common event (hundreds in some games) each
@@ -67,6 +68,7 @@ RUBY
       t == 2 || t == 3
     end
   end
+  __rgss_note_original(Game_Map, :loop_horizontal?)
 end
 
 __rgss_speedup(<<'RUBY') do
@@ -80,6 +82,7 @@ RUBY
       t == 1 || t == 3
     end
   end
+  __rgss_note_original(Game_Map, :loop_vertical?)
 end
 
 # Game_CharacterBase: x ** 2 and abs are method calls; d * d is one opcode.
@@ -94,6 +97,7 @@ RUBY
       (@jump_peak * @jump_peak - d * d) / 2
     end
   end
+  __rgss_note_original(Game_CharacterBase, :jump_height)
 end
 
 # Game_Followers: hands the block straight to the array instead of wrapping
@@ -237,6 +241,72 @@ RUBY
       @name_windows.values.each {|window| window.update }
     end
   end
+end
+
+# Character screen positions, in C (src/rgss/speedups.c): screen_x/screen_y
+# run for every character two or three times a frame, each going through
+# $game_map.adjust_x/y and a few more small methods. The native versions are
+# used only while all of these are still the originals recorded here.
+__rgss_note_original(RPG::Map, :width, "map_width")
+__rgss_note_original(RPG::Map, :height, "map_height")
+__rgss_note_original(RPG::Map, :scroll_type, "map_scroll_type")
+__rgss_note_original(Graphics.singleton_class, :width, "gfx_width")
+__rgss_note_original(Graphics.singleton_class, :height, "gfx_height")
+
+{
+  "shift_y" => [:Game_CharacterBase, "  def shift_y\n    object_character? ? 0 : 4\n  end\n"],
+  "width" => [:Game_Map, "  def width\n    @map.width\n  end\n"],
+  "height" => [:Game_Map, "  def height\n    @map.height\n  end\n"],
+  "screen_tile_x" => [:Game_Map, "  def screen_tile_x\n    Graphics.width / 32\n  end\n"],
+  "screen_tile_y" => [:Game_Map, "  def screen_tile_y\n    Graphics.height / 32\n  end\n"],
+  "adjust_x" => [:Game_Map, <<'RUBY'],
+  def adjust_x(x)
+    if loop_horizontal? && x < @display_x - (width - screen_tile_x) / 2
+      x - @display_x + @map.width
+    else
+      x - @display_x
+    end
+  end
+RUBY
+  "adjust_y" => [:Game_Map, <<'RUBY'],
+  def adjust_y(y)
+    if loop_vertical? && y < @display_y - (height - screen_tile_y) / 2
+      y - @display_y + @map.height
+    else
+      y - @display_y
+    end
+  end
+RUBY
+}.each do |name, (klass, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), name.to_sym)
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def screen_x
+    $game_map.adjust_x(@real_x) * 32 + 16
+  end
+RUBY
+  __rgss_install_native(Game_CharacterBase, :screen_x)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def screen_y
+    $game_map.adjust_y(@real_y) * 32 + 32 - shift_y - jump_height
+  end
+RUBY
+  __rgss_install_native(Game_CharacterBase, :screen_y)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def near_the_screen?(dx = 12, dy = 8)
+    ax = $game_map.adjust_x(@real_x) - Graphics.width / 2 / 32
+    ay = $game_map.adjust_y(@real_y) - Graphics.height / 2 / 32
+    ax >= -dx && ax <= dx && ay >= -dy && ay <= dy
+  end
+RUBY
+  __rgss_install_native(Game_Event, :near_the_screen?)
 end
 
 # Called by boot.rb after each game script.

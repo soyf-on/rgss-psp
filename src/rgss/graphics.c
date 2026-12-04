@@ -6,6 +6,7 @@
 #include "rgss.h"
 #include "../profiler.h"
 
+#include <mruby/array.h>
 #include <mruby/class.h>
 #include <stdio.h>
 
@@ -18,6 +19,7 @@ static unsigned frames_total; // never reset by scripts
 //   wait = waiting for the GPU to finish the previous frame / for vsync.
 static unsigned long t_frame_end, sum_script, sum_draw, sum_end, max_total;
 static unsigned stat_frames, stat_slow;
+static double tot_script, tot_draw; // since start, for Graphics.__perf
 static int skip_total; // frames not drawn (frame skipping, below)
 
 static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned long t_end) {
@@ -26,6 +28,8 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
     unsigned long draw = (t_end - t_start) > end ? (t_end - t_start) - end : 0;
     plat_wait_us = 0;
     (void)t_drawn;
+    tot_script += script;
+    tot_draw += draw;
     sum_script += script;
     sum_draw += draw;
     sum_end += end;
@@ -238,6 +242,13 @@ static mrb_value gfx_camera(mrb_state *mrb, mrb_value self) {
 }
 static mrb_value gfx_frame_reset(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
 
+// Graphics.__perf -> [frames, script ms, draw ms] since start (dev tools).
+static mrb_value gfx_perf(mrb_state *mrb, mrb_value self) {
+    mrb_value v[3] = { mrb_fixnum_value((mrb_int)frames_total), mrb_float_value(mrb, tot_script / 1000.0),
+                       mrb_float_value(mrb, tot_draw / 1000.0) };
+    return mrb_ary_new_from_values(mrb, 3, v);
+}
+
 static mrb_value gfx_get_frame_count(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(frame_count); }
 static mrb_value gfx_set_frame_count(mrb_state *mrb, mrb_value self) {
     mrb_int v;
@@ -302,6 +313,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "__trace", gfx_trace, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
+    mrb_define_module_function(mrb, m, "__perf", gfx_perf, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_rate", gfx_get_frame_rate, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_rate=", gfx_set_frame_rate, MRB_ARGS_REQ(1));
