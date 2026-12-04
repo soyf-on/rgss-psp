@@ -17,9 +17,42 @@
 #include <mruby/proc.h>
 #include <mruby/string.h>
 #include <mruby/variable.h>
+#include <mruby/internal.h>
+#include <mruby/object.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// --- Instance variable reads ---------------------------------------------------
+// mrb_iv_get looks a variable up through the object's "shape" every time,
+// and for objects with many variables (characters have dozens) that goes
+// through a big hash table, which is slow on the PSP's small CPU cache. Each
+// read site here remembers where the variable was for the last shape seen,
+// like the VM's own inline caches would.
+typedef struct { const mrb_iv_shape *shape; mrb_sym sym; int idx; } IvSite;
+
+static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, IvSite *site) {
+    if (mrb_type(obj) == MRB_TT_OBJECT) {
+        struct RObject *o = mrb_obj_ptr(obj);
+        if (MRB_OBJ_SHAPED_P(o) && o->iv) {
+            mrb_shaped_iv *siv = (mrb_shaped_iv *)o->iv;
+            int idx;
+            if (site->shape == siv->shape && site->sym == sym) {
+                idx = site->idx;
+            } else {
+                idx = mrb_shape_lookup(mrb, siv->shape, sym);
+                site->shape = siv->shape;
+                site->sym = sym;
+                site->idx = idx;
+            }
+            if (idx < 0) return mrb_nil_value();
+            mrb_value v = siv->values[idx];
+            return mrb_undef_p(v) ? mrb_nil_value() : v;
+        }
+    }
+    return mrb_iv_get(mrb, obj, sym);
+}
+#define IVGET(mrb, obj, sym) ({ static IvSite site_; ivget_site(mrb, obj, sym, &site_); })
 
 // --- Recorded original methods -------------------------------------------
 
@@ -159,7 +192,7 @@ static mrb_sym sym_x, sym_y, sym_through, sym_starting_iv, sym_real_x, sym_real_
     sym_ruby_near_the_screen;
 
 static mrb_bool iv_num(mrb_state *mrb, mrb_value obj, mrb_sym iv, Num *n) {
-    return to_num(mrb_iv_get(mrb, obj, iv), n);
+    return to_num(IVGET(mrb, obj, iv), n);
 }
 
 // Graphics.width / height (the C functions' values).
@@ -176,9 +209,9 @@ static mrb_bool graphics_size(mrb_state *mrb, int slot, mrb_int *out) {
 static mrb_bool adjust(mrb_state *mrb, mrb_value gm, Num x, int vertical, Num *out) {
     if (!is_original(mrb, gm, vertical ? O_ADJ_Y : O_ADJ_X) || !is_original(mrb, gm, vertical ? O_LOOP_V : O_LOOP_H))
         return FALSE;
-    mrb_value map = mrb_iv_get(mrb, gm, sym_map);
+    mrb_value map = IVGET(mrb, gm, sym_map);
     if (!is_original(mrb, map, O_MAP_SCROLL)) return FALSE;
-    mrb_value st = mrb_iv_get(mrb, map, sym_scroll_type);
+    mrb_value st = IVGET(mrb, map, sym_scroll_type);
     Num d;
     if (!mrb_integer_p(st) || !iv_num(mrb, gm, vertical ? sym_display_y : sym_display_x, &d)) return FALSE;
     mrb_int s = mrb_integer(st);
@@ -187,7 +220,7 @@ static mrb_bool adjust(mrb_state *mrb, mrb_value gm, Num x, int vertical, Num *o
         // x < @display_x - (width - screen_tile_x) / 2  ?  x - @display_x + @map.width
         int sz = vertical ? O_GM_H : O_GM_W, msz = vertical ? O_MAP_H : O_MAP_W;
         mrb_int g;
-        mrb_value mw = mrb_iv_get(mrb, map, vertical ? sym_height : sym_width);
+        mrb_value mw = IVGET(mrb, map, vertical ? sym_height : sym_width);
         if (!is_original(mrb, gm, sz) || !is_original(mrb, map, msz) || !mrb_integer_p(mw) ||
             !is_original(mrb, gm, vertical ? O_TILE_Y : O_TILE_X) ||
             !graphics_size(mrb, vertical ? O_GFX_H : O_GFX_W, &g))
@@ -248,9 +281,9 @@ static mrb_value screen_y(mrb_state *mrb, mrb_value self) {
         is_original(mrb, self, O_SHIFT_Y) && is_original(mrb, self, O_OBJ_CHAR) &&
         is_original(mrb, self, O_JUMP_H)) {
         // shift_y: object_character? ? 0 : 4
-        mrb_value tile = mrb_iv_get(mrb, self, sym_tile_id), name = mrb_iv_get(mrb, self, sym_character_name);
+        mrb_value tile = IVGET(mrb, self, sym_tile_id), name = IVGET(mrb, self, sym_character_name);
         // jump_height: (@jump_peak * @jump_peak - d * d) / 2, d = @jump_count - @jump_peak
-        mrb_value jc = mrb_iv_get(mrb, self, sym_jump_count), jp = mrb_iv_get(mrb, self, sym_jump_peak);
+        mrb_value jc = IVGET(mrb, self, sym_jump_count), jp = IVGET(mrb, self, sym_jump_peak);
         if (mrb_integer_p(tile) && mrb_string_p(name) && mrb_integer_p(jc) && mrb_integer_p(jp)) {
             mrb_bool object = mrb_integer(tile) > 0 || (RSTRING_LEN(name) > 0 && RSTRING_PTR(name)[0] == '!');
             mrb_int p = mrb_integer(jp), d = mrb_integer(jc) - p;
@@ -294,7 +327,7 @@ static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
 // character.<attribute>: the instance variable if the reader is the original.
 static mrb_sym attr_iv[O_COUNT]; // "@name" for the attribute slots
 static mrb_value attr(mrb_state *mrb, mrb_value obj, int slot) {
-    if (is_original(mrb, obj, slot)) return mrb_iv_get(mrb, obj, attr_iv[slot]);
+    if (is_original(mrb, obj, slot)) return IVGET(mrb, obj, attr_iv[slot]);
     return mrb_funcall_argv(mrb, obj, orig_mid[slot], 0, NULL);
 }
 
@@ -312,13 +345,13 @@ static mrb_sym sym_character, sym_cw, sym_ch, sym_character_index, sym_set, sym_
 //     self.src_rect.set(sx, sy, @cw, @ch)
 //   end
 static mrb_value update_src_rect(mrb_state *mrb, mrb_value self) {
-    mrb_value tile = mrb_iv_get(mrb, self, sym_tile_id);
-    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    mrb_value tile = IVGET(mrb, self, sym_tile_id);
+    mrb_value ch = IVGET(mrb, self, sym_character);
     if (mrb_integer_p(tile) && is_original(mrb, ch, A_CHAR_INDEX) && is_original(mrb, ch, A_PATTERN) &&
         is_original(mrb, ch, A_DIRECTION) && is_original(mrb, self, O_SRC_RECT)) {
         if (mrb_integer(tile) != 0) return mrb_nil_value();
         mrb_value index = attr(mrb, ch, A_CHAR_INDEX), pattern = attr(mrb, ch, A_PATTERN);
-        mrb_value dir = attr(mrb, ch, A_DIRECTION), cw = mrb_iv_get(mrb, self, sym_cw), chh = mrb_iv_get(mrb, self, sym_ch);
+        mrb_value dir = attr(mrb, ch, A_DIRECTION), cw = IVGET(mrb, self, sym_cw), chh = IVGET(mrb, self, sym_ch);
         if (mrb_integer_p(index) && mrb_integer_p(pattern) && mrb_integer_p(dir) && mrb_integer_p(cw) && mrb_integer_p(chh)) {
             mrb_int i = mrb_integer(index), pt = mrb_integer(pattern) < 3 ? mrb_integer(pattern) : 1;
             mrb_int sx = (floor_mod(i, 4) * 3 + pt) * mrb_integer(cw);
@@ -352,7 +385,7 @@ static void set_field(mrb_state *mrb, mrb_value self, int slot, int field, mrb_s
 }
 
 static void update_other_in(mrb_state *mrb, mrb_value self) {
-    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    mrb_value ch = IVGET(mrb, self, sym_character);
     set_field(mrb, self, O_SET_OPACITY, RGSS_SPR_OPACITY, sym_opacity_set, attr(mrb, ch, A_OPACITY));
     set_field(mrb, self, O_SET_BLEND, RGSS_SPR_BLEND, sym_blend_set, attr(mrb, ch, A_BLEND));
     set_field(mrb, self, O_SET_BUSH, RGSS_SPR_BUSH, sym_bush_set, attr(mrb, ch, A_BUSH));
@@ -371,10 +404,10 @@ static mrb_value update_other(mrb_state *mrb, mrb_value self) {
 //   @character_name != @character.character_name ||
 //   @character_index != @character.character_index
 static mrb_value graphic_changed_fast(mrb_state *mrb, mrb_value self) {
-    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
-    if (!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_tile_id), attr(mrb, ch, A_TILE_ID))) return mrb_true_value();
-    if (!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_character_name), attr(mrb, ch, A_CHAR_NAME))) return mrb_true_value();
-    return mrb_bool_value(!mrb_equal(mrb, mrb_iv_get(mrb, self, sym_character_index), attr(mrb, ch, A_CHAR_INDEX)));
+    mrb_value ch = IVGET(mrb, self, sym_character);
+    if (!mrb_equal(mrb, IVGET(mrb, self, sym_tile_id), attr(mrb, ch, A_TILE_ID))) return mrb_true_value();
+    if (!mrb_equal(mrb, IVGET(mrb, self, sym_character_name), attr(mrb, ch, A_CHAR_NAME))) return mrb_true_value();
+    return mrb_bool_value(!mrb_equal(mrb, IVGET(mrb, self, sym_character_index), attr(mrb, ch, A_CHAR_INDEX)));
 }
 static mrb_value graphic_changed(mrb_state *mrb, mrb_value self) {
     return checked(mrb, self, graphic_changed_fast(mrb, self), TRUE, mrb_intern_lit(mrb, "__rgss_ruby_graphic_changed?"), 0, NULL);
@@ -437,12 +470,12 @@ static mrb_value char_screen_z(mrb_state *mrb, mrb_value ch) {
     mrb_bool region = is_original(mrb, ch, O_SCREEN_Z_REGION);
     if (region || is_original(mrb, ch, O_SCREEN_Z)) {
         if (region) {
-            mrb_value v = mrb_iv_get(mrb, ch, sym_region_z_pos);
+            mrb_value v = IVGET(mrb, ch, sym_region_z_pos);
             if (mrb_test(v)) return v;
-            v = mrb_iv_get(mrb, ch, sym_first_z_pos);
+            v = IVGET(mrb, ch, sym_first_z_pos);
             if (mrb_test(v)) return v;
         }
-        mrb_value pt = mrb_iv_get(mrb, ch, sym_priority_type);
+        mrb_value pt = IVGET(mrb, ch, sym_priority_type);
         if (mrb_integer_p(pt)) return mrb_int_value(mrb, mrb_integer(pt) * 100);
     }
     return mrb_funcall_argv(mrb, ch, sym_screen_z, 0, NULL);
@@ -482,7 +515,7 @@ static void default_update_position(mrb_state *mrb, mrb_value self, mrb_value ch
 //   vxace_sp1_update_position   # (the default one)
 // SP1's move_animation does nothing without an animation: not called then.
 static void update_position_in(mrb_state *mrb, mrb_value self) {
-    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    mrb_value ch = IVGET(mrb, self, sym_character);
     if (is_original(mrb, self, O_SC_UPDATE_POS)) {
         default_update_position(mrb, self, ch);
         return;
@@ -494,7 +527,7 @@ static void update_position_in(mrb_state *mrb, mrb_value self) {
     mrb_value d[2];
     d[0] = sub(mrb, char_screen_x(mrb, ch), sprite_x(mrb, self, RGSS_SPR_X, sym_x_get));
     d[1] = sub(mrb, char_screen_y(mrb, ch), sprite_x(mrb, self, RGSS_SPR_Y, sym_y_get));
-    if (!is_original(mrb, self, O_MOVE_ANIM) || mrb_test(mrb_iv_get(mrb, self, sym_animation)))
+    if (!is_original(mrb, self, O_MOVE_ANIM) || mrb_test(IVGET(mrb, self, sym_animation)))
         mrb_funcall_argv(mrb, self, orig_mid[O_MOVE_ANIM], 2, d);
     if (is_method(mrb, self, sym_sp1_inner, O_SC_UPDATE_POS)) default_update_position(mrb, self, ch);
     else mrb_funcall_argv(mrb, self, sym_sp1_inner, 0, NULL);
@@ -526,7 +559,7 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     if (!super_ok.r) return mrb_funcall_argv(mrb, self, sym_ruby_update, 0, NULL);
     // update_animation: returns at once unless animation? (= @animation != nil)
     if (!(is_original(mrb, self, O_SB_UPDATE_ANIM) && is_original(mrb, self, O_SB_ANIM_P) &&
-          mrb_nil_p(mrb_iv_get(mrb, self, sym_animation))))
+          mrb_nil_p(IVGET(mrb, self, sym_animation))))
         mrb_funcall_argv(mrb, self, sym_update_animation, 0, NULL);
     clear_class_array(mrb, sb, sym_ani_checker);
     clear_class_array(mrb, sb, sym_ani_spr_checker);
@@ -543,16 +576,16 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     if (is_native(mrb, self, sym_update_other_m, update_other)) update_other_in(mrb, self);
     else mrb_funcall_argv(mrb, self, sym_update_other_m, 0, NULL);
     // update_balloon: only while @balloon_duration > 0
-    mrb_value bd = mrb_iv_get(mrb, self, sym_balloon_duration);
+    mrb_value bd = IVGET(mrb, self, sym_balloon_duration);
     if (!(is_original(mrb, self, O_SC_UPDATE_BALLOON) && mrb_integer_p(bd) && mrb_integer(bd) <= 0))
         mrb_funcall_argv(mrb, self, sym_update_balloon, 0, NULL);
     // setup_new_effect: only when an animation or balloon is about to start
-    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    mrb_value ch = IVGET(mrb, self, sym_character);
     if (is_original(mrb, self, O_SC_SETUP_EFFECT) && is_original(mrb, self, O_SB_ANIM_P)) {
         mrb_value aid = attr(mrb, ch, A_ANIM_ID);
-        mrb_bool start_anim = !(mrb_integer_p(aid) && mrb_integer(aid) <= 0) && mrb_nil_p(mrb_iv_get(mrb, self, sym_animation));
+        mrb_bool start_anim = !(mrb_integer_p(aid) && mrb_integer(aid) <= 0) && mrb_nil_p(IVGET(mrb, self, sym_animation));
         mrb_bool start_balloon = FALSE;
-        if (!mrb_test(mrb_iv_get(mrb, self, sym_balloon_sprite))) {
+        if (!mrb_test(IVGET(mrb, self, sym_balloon_sprite))) {
             mrb_value bid = attr(mrb, ch, A_BALLOON_ID);
             start_balloon = !(mrb_integer_p(bid) && mrb_integer(bid) <= 0);
         }
@@ -580,10 +613,10 @@ static mrb_bool num_eq(mrb_value a, mrb_value b, mrb_bool *ok) {
 
 // moving?: @real_x != @x || @real_y != @y
 static mrb_bool moving_fast(mrb_state *mrb, mrb_value self, mrb_bool *ok) {
-    mrb_bool eq = num_eq(mrb_iv_get(mrb, self, sym_real_x), mrb_iv_get(mrb, self, sym_x), ok);
+    mrb_bool eq = num_eq(IVGET(mrb, self, sym_real_x), IVGET(mrb, self, sym_x), ok);
     if (!*ok) return FALSE;
     if (!eq) return TRUE;
-    eq = num_eq(mrb_iv_get(mrb, self, sym_real_y), mrb_iv_get(mrb, self, sym_y), ok);
+    eq = num_eq(IVGET(mrb, self, sym_real_y), IVGET(mrb, self, sym_y), ok);
     return *ok && !eq;
 }
 
@@ -607,7 +640,7 @@ static mrb_bool char_moving(mrb_state *mrb, mrb_value self) {
 static mrb_value variable(mrb_state *mrb, mrb_int id) {
     mrb_value gv = mrb_gv_get(mrb, sym_game_variables);
     if (is_original(mrb, gv, O_VAR_GET)) {
-        mrb_value data = mrb_iv_get(mrb, gv, sym_data);
+        mrb_value data = IVGET(mrb, gv, sym_data);
         if (mrb_array_p(data)) {
             mrb_value v = (id >= 0 && id < RARRAY_LEN(data)) ? RARRAY_PTR(data)[id] : mrb_nil_value();
             return mrb_test(v) ? v : mrb_fixnum_value(0);
@@ -651,12 +684,12 @@ static void char_update_animation(mrb_state *mrb, mrb_value self) {
     if (is_original(mrb, self, O_GCB_UPDATE_ANIM) && is_original(mrb, self, O_GCB_ANIME_COUNT)) {
         Num ac;
         if (iv_num(mrb, self, sym_anime_count, &ac)) {
-            if (char_moving(mrb, self) && mrb_test(mrb_iv_get(mrb, self, sym_walk_anime))) {
+            if (char_moving(mrb, self) && mrb_test(IVGET(mrb, self, sym_walk_anime))) {
                 Num inc = { FALSE, 0, 1.5 };
                 ac = num_add(ac, inc);
                 mrb_iv_set(mrb, self, sym_anime_count, num_value(mrb, ac));
-            } else if (mrb_test(mrb_iv_get(mrb, self, sym_step_anime)) ||
-                       !mrb_equal(mrb, mrb_iv_get(mrb, self, sym_pattern), mrb_iv_get(mrb, self, sym_original_pattern))) {
+            } else if (mrb_test(IVGET(mrb, self, sym_step_anime)) ||
+                       !mrb_equal(mrb, IVGET(mrb, self, sym_pattern), IVGET(mrb, self, sym_original_pattern))) {
                 ac = num_add(ac, num_int(1));
                 mrb_iv_set(mrb, self, sym_anime_count, num_value(mrb, ac));
             }
@@ -703,10 +736,10 @@ static void char_update_stop(mrb_state *mrb, mrb_value self) {
         mrb_funcall_argv(mrb, self, orig_mid[O_GCB_UPDATE_STOP], 0, NULL);
         return;
     }
-    if (!mrb_test(mrb_iv_get(mrb, self, sym_locked))) mrb_iv_set(mrb, self, sym_stop_count, num_value(mrb, num_add(sc, num_int(1))));
-    if (level >= 2 && mrb_test(mrb_iv_get(mrb, self, sym_move_route_forcing)))
+    if (!mrb_test(IVGET(mrb, self, sym_locked))) mrb_iv_set(mrb, self, sym_stop_count, num_value(mrb, num_add(sc, num_int(1))));
+    if (level >= 2 && mrb_test(IVGET(mrb, self, sym_move_route_forcing)))
         mrb_funcall_argv(mrb, self, sym_update_routine_move, 0, NULL);
-    if (level == 3 && !mrb_test(mrb_iv_get(mrb, self, sym_move_route_forcing)))
+    if (level == 3 && !mrb_test(IVGET(mrb, self, sym_move_route_forcing)))
         mrb_funcall_argv(mrb, self, sym_update_self_movement, 0, NULL);
 }
 
@@ -718,7 +751,7 @@ static void char_update_stop(mrb_state *mrb, mrb_value self) {
 static mrb_value gcb_update(mrb_state *mrb, mrb_value self) {
     char_update_animation(mrb, self);
     mrb_bool jumping;
-    mrb_value jc = mrb_iv_get(mrb, self, sym_jump_count_iv);
+    mrb_value jc = IVGET(mrb, self, sym_jump_count_iv);
     if (is_original(mrb, self, O_JUMPING) && mrb_integer_p(jc)) jumping = mrb_integer(jc) > 0;
     else jumping = mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_JUMPING], 0, NULL));
     if (jumping) return mrb_funcall_argv(mrb, self, sym_update_jump, 0, NULL);
@@ -737,8 +770,8 @@ static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
 // event.pos?(x, y) / event.pos_nt?(x, y)
 static mrb_bool event_at(mrb_state *mrb, mrb_value ev, mrb_value x, mrb_value y, mrb_bool nt) {
     if (is_original(mrb, ev, nt ? O_POS_NT : O_POS) && (!nt || is_original(mrb, ev, O_POS))) {
-        return same(mrb, mrb_iv_get(mrb, ev, sym_x), x) && same(mrb, mrb_iv_get(mrb, ev, sym_y), y) &&
-               (!nt || !mrb_test(mrb_iv_get(mrb, ev, sym_through)));
+        return same(mrb, IVGET(mrb, ev, sym_x), x) && same(mrb, IVGET(mrb, ev, sym_y), y) &&
+               (!nt || !mrb_test(IVGET(mrb, ev, sym_through)));
     }
     mrb_value args[2] = { x, y };
     return mrb_test(mrb_funcall_argv(mrb, ev, orig_mid[nt ? O_POS_NT : O_POS], 2, args));
@@ -746,7 +779,7 @@ static mrb_bool event_at(mrb_state *mrb, mrb_value ev, mrb_value x, mrb_value y,
 
 // event.starting
 static mrb_bool event_starting(mrb_state *mrb, mrb_value ev) {
-    if (is_original(mrb, ev, O_STARTING)) return mrb_test(mrb_iv_get(mrb, ev, sym_starting_iv));
+    if (is_original(mrb, ev, O_STARTING)) return mrb_test(IVGET(mrb, ev, sym_starting_iv));
     return mrb_test(mrb_funcall_argv(mrb, ev, mrb_intern_lit(mrb, "starting"), 0, NULL));
 }
 
