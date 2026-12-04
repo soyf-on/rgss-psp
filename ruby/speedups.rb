@@ -483,6 +483,78 @@ RUBY
   __rgss_install_native(Sprite_Character, :update) if defined?(Sprite_Character)
 end
 
+# Game_CharacterBase#update in C (every character, every frame; subclasses
+# and scripts reach it through super): walking animation, the jump/move
+# checks and the default update_stop chain, calling scripts' methods (self
+# movement, routes, ...) as methods. See gcb_update in src/rgss/speedups.c.
+{
+  "update_animation_c" => [:Game_CharacterBase, :update_animation, <<'RUBY'],
+  def update_animation
+    update_anime_count
+    if @anime_count > 18 - real_move_speed * 2
+      update_anime_pattern
+      @anime_count = 0
+    end
+  end
+RUBY
+  "update_anime_count" => [:Game_CharacterBase, :update_anime_count, <<'RUBY'],
+  def update_anime_count
+    if moving? && @walk_anime
+      @anime_count += 1.5
+    elsif @step_anime || @pattern != @original_pattern
+      @anime_count += 1
+    end
+  end
+RUBY
+  "jumping?" => [:Game_CharacterBase, :jumping?, "  def jumping?\n    @jump_count > 0\n  end\n"],
+  "real_move_speed" => [:Game_CharacterBase, :real_move_speed, "  def real_move_speed\n    @move_speed + (dash? ? 1 : 0)\n  end\n"],
+  "dash?" => [:Game_CharacterBase, :dash?, "  def dash?\n    return false\n  end\n  #--------------------------------------------------------------------------\n  # ● デバッグすり抜け状態判定\n"],
+  "gcb_update_stop" => [:Game_CharacterBase, :update_stop, "  def update_stop\n    @stop_count += 1 unless @locked\n  end\n"],
+  "gc_update_stop" => [:Game_Character, :update_stop, "  def update_stop\n    super\n    update_routine_move if @move_route_forcing\n  end\n"],
+  "ge_update_stop" => [:Game_Event, :update_stop, "  def update_stop\n    super\n    update_self_movement unless @move_route_forcing\n  end\n"],
+  "variables_get" => [:Game_Variables, :[], "  def [](variable_id)\n    @data[variable_id] || 0\n  end\n"],
+}.each do |slot, (klass, meth, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), meth, slot) if Object.const_defined?(klass)
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  alias real_move_speed_8direction real_move_speed
+  def real_move_speed
+    if $game_variables[MOVE_CONTROL::DASH_PLUS] > 0
+      dash_plus = 1 + ($game_variables[MOVE_CONTROL::DASH_PLUS] * 0.1)
+      @move_speed + (dash? ? dash_plus : 0)
+    else
+      real_move_speed_8direction
+    end
+  end
+RUBY
+  __rgss_note_original(Game_CharacterBase, :real_move_speed, "real_move_speed_8dir")
+end
+
+__rgss_speedup(<<'RUBY') do
+  def moving?
+    @real_x != @x || @real_y != @y
+  end
+RUBY
+  if defined?(Game_CharacterBase) && !defined?(Game_Character)
+    __rgss_note_original(Game_CharacterBase, :moving?)
+    __rgss_install_native(Game_CharacterBase, :moving?)
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update
+    update_animation
+    return update_jump if jumping?
+    return update_move if moving?
+    return update_stop
+  end
+RUBY
+  __rgss_install_native(Game_CharacterBase, :update, "gcb_update") if defined?(Game_CharacterBase) && !defined?(Game_Character)
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?

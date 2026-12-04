@@ -38,6 +38,9 @@ enum {
     O_SC_UPDATE_BITMAP, O_SC_UPDATE_BALLOON, O_SC_SETUP_EFFECT, O_SC_UPDATE_POS, O_SP1_UPDATE_POS, O_MOVE_ANIM,
     O_SCREEN_Z, O_SCREEN_Z_REGION, A_ANIM_ID, A_BALLOON_ID,
     O_SET_X, O_SET_Y, O_SET_Z, O_SET_OPACITY, O_SET_BLEND, O_SET_BUSH, O_SET_VISIBLE, O_RECT_SET,
+    // Game_CharacterBase#update and what it calls
+    O_GCB_UPDATE_ANIM, O_GCB_ANIME_COUNT, O_MOVING, O_JUMPING, O_RMS, O_RMS_8DIR, O_DASH,
+    O_GCB_UPDATE_STOP, O_GC_UPDATE_STOP, O_GE_UPDATE_STOP, O_VAR_GET,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -53,6 +56,8 @@ static const char *const slot_names[O_COUNT] = {
     "update_bitmap", "update_balloon", "setup_new_effect", "sc_update_position", "sp1_update_position", "move_animation",
     "screen_z", "screen_z_region", "animation_id", "balloon_id",
     "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "rect_set",
+    "update_animation_c", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed_8dir", "dash?",
+    "gcb_update_stop", "gc_update_stop", "ge_update_stop", "variables_get",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
@@ -556,6 +561,170 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// --- Game_CharacterBase#update ---------------------------------------------
+
+static mrb_sym sym_anime_count, sym_walk_anime, sym_step_anime, sym_pattern, sym_original_pattern,
+    sym_move_speed, sym_jump_count_iv, sym_locked, sym_stop_count, sym_move_route_forcing, sym_data,
+    sym_update_anime_pattern, sym_update_jump, sym_update_move, sym_update_routine_move, sym_update_self_movement,
+    sym_rms_inner, sym_game_variables, sym_ruby_moving, sym_dash_plus;
+
+// Ruby's a == b for two numbers (3.0 == 3 is true); 0 if not both numbers.
+static mrb_bool num_eq(mrb_value a, mrb_value b, mrb_bool *ok) {
+    Num x, y;
+    if (!to_num(a, &x) || !to_num(b, &y)) { *ok = FALSE; return FALSE; }
+    *ok = TRUE;
+    return (x.is_int && y.is_int) ? x.i == y.i : x.f == y.f;
+}
+
+// moving?: @real_x != @x || @real_y != @y
+static mrb_bool moving_fast(mrb_state *mrb, mrb_value self, mrb_bool *ok) {
+    mrb_bool eq = num_eq(mrb_iv_get(mrb, self, sym_real_x), mrb_iv_get(mrb, self, sym_x), ok);
+    if (!*ok) return FALSE;
+    if (!eq) return TRUE;
+    eq = num_eq(mrb_iv_get(mrb, self, sym_real_y), mrb_iv_get(mrb, self, sym_y), ok);
+    return *ok && !eq;
+}
+
+static mrb_value moving_m(mrb_state *mrb, mrb_value self) {
+    mrb_bool ok;
+    mrb_bool r = moving_fast(mrb, self, &ok);
+    if (ok) return checked(mrb, self, mrb_bool_value(r), TRUE, sym_ruby_moving, 0, NULL);
+    return mrb_funcall_argv(mrb, self, sym_ruby_moving, 0, NULL);
+}
+
+static mrb_bool char_moving(mrb_state *mrb, mrb_value self) {
+    if (is_original(mrb, self, O_MOVING) || is_native(mrb, self, orig_mid[O_MOVING], moving_m)) {
+        mrb_bool ok;
+        mrb_bool r = moving_fast(mrb, self, &ok);
+        if (ok) return r;
+    }
+    return mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_MOVING], 0, NULL));
+}
+
+// $game_variables[id] (Game_Variables#[]: @data[id] || 0)
+static mrb_value variable(mrb_state *mrb, mrb_int id) {
+    mrb_value gv = mrb_gv_get(mrb, sym_game_variables);
+    if (is_original(mrb, gv, O_VAR_GET)) {
+        mrb_value data = mrb_iv_get(mrb, gv, sym_data);
+        if (mrb_array_p(data)) {
+            mrb_value v = (id >= 0 && id < RARRAY_LEN(data)) ? RARRAY_PTR(data)[id] : mrb_nil_value();
+            return mrb_test(v) ? v : mrb_fixnum_value(0);
+        }
+    }
+    mrb_value a = mrb_int_value(mrb, id);
+    return mrb_funcall_argv(mrb, gv, orig_mid[O_VAR_GET], 1, &a);
+}
+
+// The default real_move_speed: @move_speed + (dash? ? 1 : 0)
+static mrb_value default_rms(mrb_state *mrb, mrb_value self) {
+    mrb_bool dash = is_original(mrb, self, O_DASH) ? FALSE : mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_DASH], 0, NULL));
+    Num ms;
+    if (iv_num(mrb, self, sym_move_speed, &ms)) return num_value(mrb, num_add(ms, num_int(dash ? 1 : 0)));
+    return mrb_funcall_argv(mrb, self, orig_mid[O_RMS], 0, NULL); // (not a number: let Ruby deal with it)
+}
+
+// real_move_speed: the default, or the 8-direction script's, which uses the
+// default unless its dash bonus variable is set.
+static mrb_value char_rms(mrb_state *mrb, mrb_value self) {
+    if (is_original(mrb, self, O_RMS)) return default_rms(mrb, self);
+    if (is_original(mrb, self, O_RMS_8DIR)) {
+        static struct RClass *mc;
+        if (!mc) mc = mrb_module_get(mrb, "MOVE_CONTROL");
+        mrb_value dp = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_plus);
+        if (mrb_integer_p(dp)) {
+            mrb_value v = variable(mrb, mrb_integer(dp));
+            if (mrb_integer_p(v) && mrb_integer(v) <= 0) {
+                if (is_method(mrb, self, sym_rms_inner, O_RMS)) return default_rms(mrb, self);
+                return mrb_funcall_argv(mrb, self, sym_rms_inner, 0, NULL);
+            }
+        }
+    }
+    return mrb_funcall_argv(mrb, self, orig_mid[O_RMS], 0, NULL);
+}
+
+// update_animation:
+//   update_anime_count   # moving? && @walk_anime ? +1.5 : (@step_anime || @pattern != @original_pattern ? +1)
+//   if @anime_count > 18 - real_move_speed * 2 then update_anime_pattern; @anime_count = 0 end
+static void char_update_animation(mrb_state *mrb, mrb_value self) {
+    if (is_original(mrb, self, O_GCB_UPDATE_ANIM) && is_original(mrb, self, O_GCB_ANIME_COUNT)) {
+        Num ac;
+        if (iv_num(mrb, self, sym_anime_count, &ac)) {
+            if (char_moving(mrb, self) && mrb_test(mrb_iv_get(mrb, self, sym_walk_anime))) {
+                Num inc = { FALSE, 0, 1.5 };
+                ac = num_add(ac, inc);
+                mrb_iv_set(mrb, self, sym_anime_count, num_value(mrb, ac));
+            } else if (mrb_test(mrb_iv_get(mrb, self, sym_step_anime)) ||
+                       !mrb_equal(mrb, mrb_iv_get(mrb, self, sym_pattern), mrb_iv_get(mrb, self, sym_original_pattern))) {
+                ac = num_add(ac, num_int(1));
+                mrb_iv_set(mrb, self, sym_anime_count, num_value(mrb, ac));
+            }
+            Num rms;
+            if (to_num(char_rms(mrb, self), &rms)) {
+                Num thr = num_sub(num_int(18), num_mul(rms, num_int(2)));
+                if (num_lt(thr, ac)) {
+                    mrb_funcall_argv(mrb, self, sym_update_anime_pattern, 0, NULL);
+                    mrb_iv_set(mrb, self, sym_anime_count, mrb_fixnum_value(0));
+                }
+                return;
+            }
+            // real_move_speed wasn't a number: Ruby raises; so do we, via the method
+            mrb_value r = char_rms(mrb, self);
+            mrb_value two = mrb_fixnum_value(2);
+            mrb_value m = mrb_funcall_argv(mrb, r, mrb_intern_lit(mrb, "*"), 1, &two);
+            (void)m;
+            return;
+        }
+    }
+    mrb_funcall_argv(mrb, self, orig_mid[O_GCB_UPDATE_ANIM], 0, NULL);
+}
+
+// update_stop, natively through the default chain:
+//   Game_Event:     super; update_self_movement unless @move_route_forcing
+//   Game_Character: super; update_routine_move if @move_route_forcing
+//   Game_CharacterBase: @stop_count += 1 unless @locked
+static void char_update_stop(mrb_state *mrb, mrb_value self) {
+    static struct RClass *ge, *gc;
+    if (!ge) { ge = mrb_class_get(mrb, "Game_Event"); gc = mrb_class_get(mrb, "Game_Character"); }
+    int level = is_original(mrb, self, O_GE_UPDATE_STOP) ? 3 : is_original(mrb, self, O_GC_UPDATE_STOP) ? 2
+              : is_original(mrb, self, O_GCB_UPDATE_STOP) ? 1 : 0;
+    // the supers reached from each level must be the defaults too
+    static Memo chain;
+    if (!MEMO_HIT(&chain, ge)) {
+        struct RClass *c1 = ge->super, *c2 = gc->super;
+        mrb_sym us = orig_mid[O_GCB_UPDATE_STOP];
+        MEMO_SET(&chain, ge, have[O_GC_UPDATE_STOP] && have[O_GCB_UPDATE_STOP] &&
+                                 same_method(mrb_method_search_vm(mrb, &c1, us), orig[O_GC_UPDATE_STOP]) &&
+                                 same_method(mrb_method_search_vm(mrb, &c2, us), orig[O_GCB_UPDATE_STOP]));
+    }
+    Num sc;
+    if (level == 0 || (level >= 2 && !chain.r) || !iv_num(mrb, self, sym_stop_count, &sc)) {
+        mrb_funcall_argv(mrb, self, orig_mid[O_GCB_UPDATE_STOP], 0, NULL);
+        return;
+    }
+    if (!mrb_test(mrb_iv_get(mrb, self, sym_locked))) mrb_iv_set(mrb, self, sym_stop_count, num_value(mrb, num_add(sc, num_int(1))));
+    if (level >= 2 && mrb_test(mrb_iv_get(mrb, self, sym_move_route_forcing)))
+        mrb_funcall_argv(mrb, self, sym_update_routine_move, 0, NULL);
+    if (level == 3 && !mrb_test(mrb_iv_get(mrb, self, sym_move_route_forcing)))
+        mrb_funcall_argv(mrb, self, sym_update_self_movement, 0, NULL);
+}
+
+// Game_CharacterBase#update:
+//   update_animation
+//   return update_jump if jumping?     # @jump_count > 0
+//   return update_move if moving?
+//   return update_stop
+static mrb_value gcb_update(mrb_state *mrb, mrb_value self) {
+    char_update_animation(mrb, self);
+    mrb_bool jumping;
+    mrb_value jc = mrb_iv_get(mrb, self, sym_jump_count_iv);
+    if (is_original(mrb, self, O_JUMPING) && mrb_integer_p(jc)) jumping = mrb_integer(jc) > 0;
+    else jumping = mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_JUMPING], 0, NULL));
+    if (jumping) return mrb_funcall_argv(mrb, self, sym_update_jump, 0, NULL);
+    if (char_moving(mrb, self)) return mrb_funcall_argv(mrb, self, sym_update_move, 0, NULL);
+    char_update_stop(mrb, self);
+    return mrb_nil_value();
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -616,7 +785,8 @@ static mrb_value events_starting(mrb_state *mrb, mrb_value self) {
 static mrb_value install_native(mrb_state *mrb, mrb_value self) {
     struct RClass *c;
     mrb_sym name;
-    mrb_get_args(mrb, "cn", &c, &name);
+    const char *key = NULL; // which native, when the method name is ambiguous
+    mrb_get_args(mrb, "cn|z", &c, &name, &key);
     static const struct { const char *name; mrb_func_t f; mrb_aspec spec; } natives[] = {
         { "screen_x", screen_x, MRB_ARGS_NONE() },
         { "screen_y", screen_y, MRB_ARGS_NONE() },
@@ -625,17 +795,20 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "update_other", update_other, MRB_ARGS_NONE() },
         { "graphic_changed?", graphic_changed, MRB_ARGS_NONE() },
         { "update", sc_update, MRB_ARGS_NONE() },
+        { "gcb_update", gcb_update, MRB_ARGS_NONE() },
+        { "moving?", moving_m, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
+    if (!key) key = n;
     for (size_t i = 0; i < sizeof natives / sizeof natives[0]; i++) {
-        if (strcmp(n, natives[i].name) != 0) continue;
+        if (strcmp(key, natives[i].name) != 0) continue;
         char alias[64];
         snprintf(alias, sizeof alias, "__rgss_ruby_%s", n);
         mrb_define_alias_id(mrb, c, mrb_intern_cstr(mrb, alias), name);
         mrb_define_method(mrb, c, n, natives[i].f, natives[i].spec);
         return mrb_true_value();
     }
-    mrb_raisef(mrb, E_ARGUMENT_ERROR, "no native %s", n);
+    mrb_raisef(mrb, E_ARGUMENT_ERROR, "no native %s", key);
     return mrb_nil_value();
 }
 
@@ -650,6 +823,8 @@ void rgss_init_speedups(mrb_state *mrb) {
         "update_bitmap", "update_balloon", "setup_new_effect", "update_position", "update_position", "move_animation",
         "screen_z", "screen_z", "animation_id", "balloon_id",
         "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "set",
+        "update_animation", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed", "dash?",
+        "update_stop", "update_stop", "update_stop", "[]",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -679,10 +854,18 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_priority_type, "@priority_type"); S(sym_ani_checker, "@@ani_checker"); S(sym_ani_spr_checker, "@@ani_spr_checker");
     S(sym_ruby_update, "__rgss_ruby_update"); S(sym_update_src_rect_m, "update_src_rect");
     S(sym_update_other_m, "update_other"); S(sym_graphic_changed_m, "graphic_changed?");
+    S(sym_anime_count, "@anime_count"); S(sym_walk_anime, "@walk_anime"); S(sym_step_anime, "@step_anime");
+    S(sym_pattern, "@pattern"); S(sym_original_pattern, "@original_pattern"); S(sym_move_speed, "@move_speed");
+    S(sym_jump_count_iv, "@jump_count"); S(sym_locked, "@locked"); S(sym_stop_count, "@stop_count");
+    S(sym_move_route_forcing, "@move_route_forcing"); S(sym_data, "@data");
+    S(sym_update_anime_pattern, "update_anime_pattern"); S(sym_update_jump, "update_jump"); S(sym_update_move, "update_move");
+    S(sym_update_routine_move, "update_routine_move"); S(sym_update_self_movement, "update_self_movement");
+    S(sym_rms_inner, "real_move_speed_8direction"); S(sym_game_variables, "$game_variables");
+    S(sym_ruby_moving, "__rgss_ruby_moving?"); S(sym_dash_plus, "DASH_PLUS");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
-    mrb_define_method(mrb, k, "__rgss_install_native", install_native, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, k, "__rgss_install_native", install_native, MRB_ARGS_ARG(2, 1));
     mrb_define_method(mrb, k, "__rgss_events_at", events_at, MRB_ARGS_REQ(4));
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
 }
