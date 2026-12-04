@@ -19,7 +19,6 @@ set(RUBY_SETUP
   ${CMAKE_SOURCE_DIR}/ruby/font.rb
   ${CMAKE_SOURCE_DIR}/ruby/file.rb
   ${CMAKE_SOURCE_DIR}/ruby/rpg.rb
-  ${CMAKE_SOURCE_DIR}/ruby/audio.rb
   ${CMAKE_SOURCE_DIR}/ruby/memory.rb
   ${CMAKE_SOURCE_DIR}/ruby/psp_layout.rb
   ${CMAKE_SOURCE_DIR}/ruby/speedups.rb
@@ -46,6 +45,8 @@ set(CORE_SOURCES
   src/rgss/fs.c
   src/rgss/script.c
   src/rgss/speedups.c
+  src/rgss/audio.c
+  src/audio_mix.c
   src/rgss/memory.c
   src/rgss/bitmap.c
   src/rgss/text.c
@@ -63,11 +64,12 @@ set(CORE_SOURCES
 
 if(PSP)
   set(MRUBY_TARGET psp)
-  add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/compat.c)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/audio_psp.c src/compat.c)
   target_compile_options(rgss_psp PRIVATE -G0)
   target_compile_definitions(rgss_psp PRIVATE MRB_NAN_BOXING) # matches build_config/psp.rb
   target_include_directories(rgss_psp PRIVATE ${PSPDEV}/psp/include/freetype2)
-  target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl psppower)
+  target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl psppower
+    pspmp3 pspaudio psputility)
   # MEMSIZE 1: use all RAM the model has (52 MB for homebrew on PSP-2000/3000
   # instead of 24 MB); games need it.
   create_pbp_file(
@@ -82,8 +84,10 @@ else()
   find_package(Freetype REQUIRED)
   find_package(ZLIB REQUIRED)
   find_package(PNG REQUIRED)
-  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c)
-  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB PNG::PNG)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(MPG123 REQUIRED IMPORTED_TARGET libmpg123)
+  add_executable(rgss_psp ${CORE_SOURCES} src/platform_sdl.c src/audio_sdl.c)
+  target_link_libraries(rgss_psp PRIVATE SDL2::SDL2 Freetype::Freetype ZLIB::ZLIB PNG::PNG PkgConfig::MPG123)
 endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)

@@ -159,4 +159,24 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d);
 typedef struct { short sx, sy, w, h, dx, dy; } PlatQuad;
 void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend);
 
+// --- Audio --------------------------------------------------------------------
+// 0 if there's no audio device (then everything below does nothing).
+int plat_audio_init(void);
+// Guards the mixer state (audio_mix.c) against the audio thread.
+void plat_audio_lock(void);
+void plat_audio_unlock(void);
+
+// MP3 streams (44.1 kHz stereo, made by tools/convert_audio.py): 0 = BGM,
+// 1 = BGS. Positions are in samples of the decoder's output. They loop from
+// loop_start to loop_end (-1: the end of the file).
+enum { PLAT_STREAM_BGM = 0, PLAT_STREAM_BGS = 1 };
+void plat_stream_play(int ch, const char *path, int volume, long start, long loop_start, long loop_end);
+void plat_stream_stop(int ch);
+void plat_stream_fade(int ch, int ms); // fade out, then stop
+void plat_stream_volume(int ch, int volume);
+// Paused streams keep their place (BGM during an ME); resuming fades in.
+void plat_stream_pause(int ch, int paused, int fade_in_ms);
+long plat_stream_pos(int ch);
+int plat_stream_playing(int ch);
+
 #endif

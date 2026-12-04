@@ -134,6 +134,7 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
 static void render_frame(mrb_state *mrb) {
     if (plat_trace && frame_count % 30 == 0) plat_trace_line("frame %d", frame_count);
     render_frame_with(mrb, 0);
+    rgss_audio_update();
     if (frame_count % 60 == 0) rgss_free_memory(mrb, 0); // once a second: stay under budget
 }
 

@@ -14,7 +14,7 @@ import shutil
 import sys
 
 FOLDERS = ["Data", "Graphics", "Fonts", "Audio", "Movies", "System"]
-SKIP_EXT = {".dll", ".exe"}
+SKIP_EXT = {".dll", ".exe", ".src"}
 
 
 def encode(name: str) -> str:

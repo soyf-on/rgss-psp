@@ -13,7 +13,7 @@ log="$dir/ppsspp.log"
 rm -f "$dir"/rgss_shot_*.png "$log"
 echo "$@" > "$dir/rgss_shot.txt"
 if [ -n "$PSP_MEMLIMIT_KB" ]; then echo "$PSP_MEMLIMIT_KB" > "$dir/rgss_memlimit.txt"; else rm -f "$dir/rgss_memlimit.txt"; fi
-timeout -s KILL "$secs" flatpak run --env=SDL_VIDEODRIVER=offscreen --filesystem="$dir" \
+timeout -s KILL "$secs" flatpak run --env=SDL_VIDEODRIVER=offscreen --env=SDL_AUDIODRIVER=dummy --filesystem="$dir" \
   org.ppsspp.PPSSPP --graphics=software --loglevel=${PSP_DEBUGLOG:+5}${PSP_DEBUGLOG:-4} --log="$log" "$dir/EBOOT.PBP" >/dev/null 2>&1
 flatpak kill org.ppsspp.PPSSPP 2>/dev/null
 rm -f "$dir/rgss_shot.txt" "$dir/rgss_memlimit.txt"

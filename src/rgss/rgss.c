@@ -27,6 +27,7 @@ void rgss_init(mrb_state *mrb) {
     rgss_init_fs(mrb);
     rgss_init_script(mrb);
     rgss_init_speedups(mrb);
+    rgss_init_audio(mrb);
     rgss_init_bitmap(mrb);
     rgss_init_text(mrb);
     rgss_init_sprite(mrb);

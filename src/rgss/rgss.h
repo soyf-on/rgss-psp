@@ -231,6 +231,8 @@ void rgss_init_marshal(mrb_state *mrb);
 void rgss_init_fs(mrb_state *mrb);
 void rgss_init_script(mrb_state *mrb);
 void rgss_init_speedups(mrb_state *mrb);
+void rgss_init_audio(mrb_state *mrb);
+void rgss_audio_update(void); // once a frame
 void rgss_init_memory(mrb_state *mrb);
 void rgss_init_bitmap(mrb_state *mrb);
 void rgss_init_sprite(mrb_state *mrb);
