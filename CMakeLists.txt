@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
+set(RGSS_CACHE 4096 CACHE STRING "mruby method/IV cache size (must match build_config/psp.rb RGSS_CACHE)")
+set(RGSS_TITLE "RGSS PSP" CACHE STRING "PSP menu title")
 project(rgss_psp C)
 
 set(CMAKE_C_STANDARD 11)
 
 # mruby is built separately by build.sh (rake) into build/mruby.
-set(MRUBY_BUILD ${CMAKE_SOURCE_DIR}/build/mruby)
+set(MRUBY_BUILD ${CMAKE_SOURCE_DIR}/build/mruby CACHE PATH "mruby build directory (build.sh)")
 set(MRBC ${MRUBY_BUILD}/host/bin/mrbc)
 
 # Precompile the Ruby side to bytecode embedded as C arrays, so the PSP
@@ -70,7 +72,7 @@ if(PSP)
   # instead of 24 MB); games need it.
   create_pbp_file(
     TARGET rgss_psp
-    TITLE "RGSS PSP"
+    TITLE "${RGSS_TITLE}"
     BUILD_PRX
     MEMSIZE 1
   )
@@ -86,7 +88,8 @@ endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)
 # Must match ENGINE_DEFINES in build_config/psp.rb where they affect headers.
-target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=4096 MRB_IV_CACHE_SIZE=4096)
+target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING
+  MRB_METHOD_CACHE_SIZE=${RGSS_CACHE} MRB_IV_CACHE_SIZE=${RGSS_CACHE})
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
 

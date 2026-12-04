@@ -29,7 +29,9 @@ end
 # count caps (real Ruby has none; a full game's scripts exceed mruby's 4096
 # symbols on 32-bit) and UTF-8 aware strings (length, slicing, each_char count
 # characters, not bytes; games process text character by character).
-ENGINE_DEFINES = %w[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_SYMBOL_MAX=0 MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=4096 MRB_IV_CACHE_SIZE=4096]
+# Method/IV cache sizes: RGSS_CACHE (default 4096), for comparing on hardware.
+CACHE = (ENV["RGSS_CACHE"] || "4096").to_i
+ENGINE_DEFINES = %W[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_SYMBOL_MAX=0 MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=#{CACHE} MRB_IV_CACHE_SIZE=#{CACHE}]
 
 MRuby::Build.new("desktop") do |conf|
   toolchain :gcc
