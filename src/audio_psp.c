@@ -29,6 +29,7 @@ typedef struct {
     SceUID fd;
     long pos;                    // samples decoded so far (decoder output position)
     int skip;                    // samples to drop after a seek inside a frame
+    int errors;                  // decode errors in a row
     volatile int active;
     SceUID sema;                 // wakes the thread for commands
     int channel;                 // sceAudio channel
@@ -109,6 +110,7 @@ static int stream_open(Stream *s) {
     sceMp3SetLoopNum(s->handle, 0);
     s->pos = 0;
     s->skip = 0;
+    s->errors = 0;
     if (s->start > 0) stream_seek(s, s->start);
     s->active = 1;
     return 1;
@@ -131,10 +133,17 @@ static int stream_thread(SceSize args, void *argp) {
         stream_feed(s);
         short *pcm;
         int bytes = sceMp3Decode(s->handle, &pcm);
-        if (bytes < 0) { // a broken file: stop instead of retrying forever
-            printf("[audio] decode error %08x in %s\n", bytes, s->path);
-            stream_close(s);
-            continue;
+        // Negative: an error, or (on some firmware) the end of the stream:
+        // loop as at the end, but a file that keeps failing is stopped.
+        if (bytes < 0) {
+            if (++s->errors > 3) {
+                printf("[audio] decode error %08x in %s\n", bytes, s->path);
+                stream_close(s);
+                continue;
+            }
+            bytes = 0;
+        } else if (bytes > 0) {
+            s->errors = 0;
         }
         int n = bytes / 4;
         int at_end = n == 0;
