@@ -33,6 +33,11 @@ enum {
     // Game_CharacterBase attribute readers
     A_TILE_ID, A_CHAR_NAME, A_CHAR_INDEX, A_PATTERN, A_DIRECTION, A_OPACITY, A_BLEND, A_BUSH, A_TRANSPARENT,
     O_SRC_RECT,                                         // Sprite#src_rect
+    // Sprite_Character#update and what it calls
+    O_SPR_UPDATE, O_SB_UPDATE, O_SB_UPDATE_ANIM, O_SB_ANIM_P,
+    O_SC_UPDATE_BITMAP, O_SC_UPDATE_BALLOON, O_SC_SETUP_EFFECT, O_SC_UPDATE_POS, O_SP1_UPDATE_POS, O_MOVE_ANIM,
+    O_SCREEN_Z, O_SCREEN_Z_REGION, A_ANIM_ID, A_BALLOON_ID,
+    O_SET_X, O_SET_Y, O_SET_Z, O_SET_OPACITY, O_SET_BLEND, O_SET_BUSH, O_SET_VISIBLE, O_RECT_SET,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -44,16 +49,25 @@ static const char *const slot_names[O_COUNT] = {
     "gfx_width", "gfx_height",
     "tile_id", "character_name", "character_index", "pattern", "direction", "opacity", "blend_type",
     "bush_depth", "transparent", "src_rect",
+    "sprite_update", "sb_update", "update_animation", "animation?",
+    "update_bitmap", "update_balloon", "setup_new_effect", "sc_update_position", "sp1_update_position", "move_animation",
+    "screen_z", "screen_z_region", "animation_id", "balloon_id",
+    "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "rect_set",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
 static mrb_sym orig_mid[O_COUNT]; // the method's name
 
+// The proc an alias stands for (aliases of Ruby methods are wrapper procs).
+static const struct RProc *resolve(mrb_method_t m) {
+    const struct RProc *p = MRB_METHOD_PROC(m);
+    return p && MRB_PROC_ALIAS_P(p) ? p->upper : p;
+}
+
 static mrb_bool same_method(mrb_method_t a, mrb_method_t b) {
     if (MRB_METHOD_UNDEF_P(a) || MRB_METHOD_UNDEF_P(b)) return FALSE;
     if (MRB_METHOD_FUNC_P(a) != MRB_METHOD_FUNC_P(b)) return FALSE;
-    return MRB_METHOD_FUNC_P(a) ? MRB_METHOD_FUNC(a) == MRB_METHOD_FUNC(b)
-                                : MRB_METHOD_PROC(a) == MRB_METHOD_PROC(b);
+    return MRB_METHOD_FUNC_P(a) ? MRB_METHOD_FUNC(a) == MRB_METHOD_FUNC(b) : resolve(a) == resolve(b);
 }
 
 // __rgss_note_original(klass, :name, "slot" = name): remembers klass's
@@ -81,11 +95,22 @@ static mrb_value note_original(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
-// True if obj's method for `slot` is still the recorded original.
+// True if obj's method for `slot` is still the recorded original. The answer
+// is remembered per slot for the last class asked about, until any method
+// anywhere changes (mrb_method_gen, bumped by mruby on every such change).
+static struct RClass *ok_class[O_COUNT];
+static uint32_t ok_gen[O_COUNT];
+static mrb_bool ok_result[O_COUNT];
+
 static mrb_bool is_original(mrb_state *mrb, mrb_value obj, int slot) {
     if (!have[slot] || mrb_immediate_p(obj)) return FALSE;
-    struct RClass *c = mrb_class(mrb, obj);
-    return same_method(mrb_method_search_vm(mrb, &c, orig_mid[slot]), orig[slot]);
+    struct RClass *c = mrb_class(mrb, obj), *k = c;
+    if (ok_class[slot] == k && ok_gen[slot] == mrb_method_gen) return ok_result[slot];
+    mrb_bool r = same_method(mrb_method_search_vm(mrb, &c, orig_mid[slot]), orig[slot]);
+    ok_class[slot] = k;
+    ok_gen[slot] = mrb_method_gen;
+    ok_result[slot] = r;
+    return r;
 }
 
 // --- Numbers with Ruby's Integer/Float rules -------------------------------
@@ -132,7 +157,9 @@ static mrb_bool iv_num(mrb_state *mrb, mrb_value obj, mrb_sym iv, Num *n) {
 
 // Graphics.width / height (the C functions' values).
 static mrb_bool graphics_size(mrb_state *mrb, int slot, mrb_int *out) {
-    mrb_value g = mrb_obj_value(mrb_module_get(mrb, "Graphics"));
+    static struct RClass *graphics;
+    if (!graphics) graphics = mrb_module_get(mrb, "Graphics");
+    mrb_value g = mrb_obj_value(graphics);
     if (!is_original(mrb, g, slot)) return FALSE;
     *out = slot == O_GFX_W ? plat_game_w : plat_game_h;
     return TRUE;
@@ -290,6 +317,11 @@ static mrb_value update_src_rect(mrb_state *mrb, mrb_value self) {
             mrb_int sx = (floor_mod(i, 4) * 3 + pt) * mrb_integer(cw);
             mrb_int sy = (int_div(i, 4) * 4 + int_div(mrb_integer(dir) - 2, 2)) * mrb_integer(chh);
             mrb_value rect = mrb_funcall_argv(mrb, self, orig_mid[O_SRC_RECT], 0, NULL);
+            RRect *r = rgss_sprite_src_rect(mrb, self);
+            if (r && is_original(mrb, rect, O_RECT_SET)) { // Rect#set, done in place
+                *r = (RRect){ (int)sx, (int)sy, (int)mrb_integer(cw), (int)mrb_integer(chh) };
+                return rect;
+            }
             mrb_value args[4] = { mrb_int_value(mrb, sx), mrb_int_value(mrb, sy), cw, chh };
             return mrb_funcall_argv(mrb, rect, sym_set, 4, args);
         }
@@ -302,17 +334,29 @@ static mrb_value update_src_rect(mrb_state *mrb, mrb_value self) {
 //   self.blend_type = @character.blend_type
 //   self.bush_depth = @character.bush_depth
 //   self.visible = !@character.transparent
-static mrb_value update_other(mrb_state *mrb, mrb_value self) {
+// self.<setter> = v: straight into the sprite if the setter is the engine's
+// own and v is a number it would accept.
+static void set_field(mrb_state *mrb, mrb_value self, int slot, int field, mrb_sym setter, mrb_value v) {
+    if (is_original(mrb, self, slot)) {
+        if (mrb_integer_p(v) && rgss_sprite_set(mrb, self, field, mrb_integer(v))) return;
+        if (mrb_float_p(v) && rgss_sprite_set(mrb, self, field, (mrb_int)mrb_float(v))) return; // (to_i)
+    }
+    mrb_funcall_argv(mrb, self, setter, 1, &v);
+}
+
+static void update_other_in(mrb_state *mrb, mrb_value self) {
     mrb_value ch = mrb_iv_get(mrb, self, sym_character);
-    mrb_value v;
-    v = attr(mrb, ch, A_OPACITY);
-    mrb_funcall_argv(mrb, self, sym_opacity_set, 1, &v);
-    v = attr(mrb, ch, A_BLEND);
-    mrb_funcall_argv(mrb, self, sym_blend_set, 1, &v);
-    v = attr(mrb, ch, A_BUSH);
-    mrb_funcall_argv(mrb, self, sym_bush_set, 1, &v);
-    v = mrb_bool_value(!mrb_test(attr(mrb, ch, A_TRANSPARENT)));
-    return mrb_funcall_argv(mrb, self, sym_visible_set, 1, &v);
+    set_field(mrb, self, O_SET_OPACITY, RGSS_SPR_OPACITY, sym_opacity_set, attr(mrb, ch, A_OPACITY));
+    set_field(mrb, self, O_SET_BLEND, RGSS_SPR_BLEND, sym_blend_set, attr(mrb, ch, A_BLEND));
+    set_field(mrb, self, O_SET_BUSH, RGSS_SPR_BUSH, sym_bush_set, attr(mrb, ch, A_BUSH));
+    mrb_value v = mrb_bool_value(!mrb_test(attr(mrb, ch, A_TRANSPARENT)));
+    if (is_original(mrb, self, O_SET_VISIBLE)) rgss_sprite_set(mrb, self, RGSS_SPR_VISIBLE, mrb_test(v));
+    else mrb_funcall_argv(mrb, self, sym_visible_set, 1, &v);
+}
+
+static mrb_value update_other(mrb_state *mrb, mrb_value self) {
+    update_other_in(mrb, self);
+    return mrb_true_value(); // (visible= returns its argument)
 }
 
 // Sprite_Character#graphic_changed?:
@@ -327,6 +371,189 @@ static mrb_value graphic_changed_fast(mrb_state *mrb, mrb_value self) {
 }
 static mrb_value graphic_changed(mrb_state *mrb, mrb_value self) {
     return checked(mrb, self, graphic_changed_fast(mrb, self), TRUE, mrb_intern_lit(mrb, "__rgss_ruby_graphic_changed?"), 0, NULL);
+}
+
+// Remembered answers (per call site) for the checks below, valid for one
+// class until any method changes (see is_original).
+typedef struct { struct RClass *k; uint32_t gen; mrb_bool r; } Memo;
+#define MEMO_HIT(m, cls) ((m)->k == (cls) && (m)->gen == mrb_method_gen)
+#define MEMO_SET(m, kk, rr) ((m)->k = (kk), (m)->gen = mrb_method_gen, (m)->r = (rr))
+
+// True if obj's method `mid` is the native C function f.
+static mrb_bool is_native_m(Memo *memo, mrb_state *mrb, mrb_value obj, mrb_sym mid, mrb_func_t f) {
+    if (mrb_immediate_p(obj)) return FALSE;
+    struct RClass *c = mrb_class(mrb, obj), *k = c;
+    if (MEMO_HIT(memo, k)) return memo->r;
+    mrb_method_t m = mrb_method_search_vm(mrb, &c, mid);
+    mrb_bool r = FALSE;
+    if (!MRB_METHOD_UNDEF_P(m)) {
+        if (MRB_METHOD_FUNC_P(m)) r = MRB_METHOD_FUNC(m) == f;
+        else {
+            const struct RProc *p = resolve(m);
+            r = p && MRB_PROC_CFUNC_P(p) && MRB_PROC_CFUNC(p) == f;
+        }
+    }
+    MEMO_SET(memo, k, r);
+    return r;
+}
+#define is_native(mrb, obj, mid, f) ({ static Memo memo_; is_native_m(&memo_, mrb, obj, mid, f); })
+
+// True if obj's method `mid` (another name, e.g. an alias) is slot's original.
+static mrb_bool is_method_m(Memo *memo, mrb_state *mrb, mrb_value obj, mrb_sym mid, int slot) {
+    if (!have[slot] || mrb_immediate_p(obj)) return FALSE;
+    struct RClass *c = mrb_class(mrb, obj), *k = c;
+    if (MEMO_HIT(memo, k)) return memo->r;
+    mrb_bool r = same_method(mrb_method_search_vm(mrb, &c, mid), orig[slot]);
+    MEMO_SET(memo, k, r);
+    return r;
+}
+#define is_method(mrb, obj, mid, slot) ({ static Memo memo_; is_method_m(&memo_, mrb, obj, mid, slot); })
+
+static mrb_sym sym_screen_x, sym_screen_y, sym_screen_z, sym_x_get, sym_y_get, sym_x_set, sym_y_set, sym_z_set,
+    sym_animation, sym_sp1_inner, sym_update_bitmap, sym_update_balloon, sym_setup_new_effect, sym_update_position,
+    sym_update_animation, sym_balloon_duration, sym_balloon_sprite, sym_region_z_pos, sym_first_z_pos,
+    sym_priority_type, sym_ani_checker, sym_ani_spr_checker, sym_ruby_update, sym_update_src_rect_m,
+    sym_update_other_m, sym_graphic_changed_m;
+
+// character.screen_x / screen_y / screen_z, natively where possible.
+static mrb_value char_screen_x(mrb_state *mrb, mrb_value ch) {
+    if (is_native(mrb, ch, sym_screen_x, screen_x)) return screen_x(mrb, ch);
+    return mrb_funcall_argv(mrb, ch, sym_screen_x, 0, NULL);
+}
+static mrb_value char_screen_y(mrb_state *mrb, mrb_value ch) {
+    if (is_native(mrb, ch, sym_screen_y, screen_y)) return screen_y(mrb, ch);
+    return mrb_funcall_argv(mrb, ch, sym_screen_y, 0, NULL);
+}
+// Default: @priority_type * 100. The region-Z script's version first returns
+// @region_z_pos or @first_z_pos when set.
+static mrb_value char_screen_z(mrb_state *mrb, mrb_value ch) {
+    mrb_bool region = is_original(mrb, ch, O_SCREEN_Z_REGION);
+    if (region || is_original(mrb, ch, O_SCREEN_Z)) {
+        if (region) {
+            mrb_value v = mrb_iv_get(mrb, ch, sym_region_z_pos);
+            if (mrb_test(v)) return v;
+            v = mrb_iv_get(mrb, ch, sym_first_z_pos);
+            if (mrb_test(v)) return v;
+        }
+        mrb_value pt = mrb_iv_get(mrb, ch, sym_priority_type);
+        if (mrb_integer_p(pt)) return mrb_int_value(mrb, mrb_integer(pt) * 100);
+    }
+    return mrb_funcall_argv(mrb, ch, sym_screen_z, 0, NULL);
+}
+
+static mrb_value sub(mrb_state *mrb, mrb_value a, mrb_value b) { // a - b
+    Num x, y;
+    if (to_num(a, &x) && to_num(b, &y)) return num_value(mrb, num_sub(x, y));
+    return mrb_funcall_argv(mrb, a, mrb_intern_lit(mrb, "-"), 1, &b);
+}
+
+static mrb_value sprite_x(mrb_state *mrb, mrb_value self, int field, mrb_sym getter) {
+    mrb_int v;
+    // (Sprite#x/#y are plain readers; a script overriding them is honoured)
+    static Memo memo[2];
+    Memo *mm = &memo[field == RGSS_SPR_Y];
+    struct RClass *c = mrb_class(mrb, self), *k = c;
+    if (!MEMO_HIT(mm, k)) {
+        mrb_method_t m = mrb_method_search_vm(mrb, &c, getter);
+        MEMO_SET(mm, k, !MRB_METHOD_UNDEF_P(m) && !MRB_METHOD_FUNC_P(m) && resolve(m) && MRB_PROC_CFUNC_P(resolve(m)) &&
+                            c == mrb_class_get(mrb, "Sprite"));
+    }
+    if (mm->r && rgss_sprite_get(mrb, self, field, &v)) return mrb_int_value(mrb, v);
+    return mrb_funcall_argv(mrb, self, getter, 0, NULL);
+}
+
+// The default Sprite_Character#update_position:
+//   self.x = @character.screen_x; self.y = @character.screen_y; self.z = @character.screen_z
+static void default_update_position(mrb_state *mrb, mrb_value self, mrb_value ch) {
+    set_field(mrb, self, O_SET_X, RGSS_SPR_X, sym_x_set, char_screen_x(mrb, ch));
+    set_field(mrb, self, O_SET_Y, RGSS_SPR_Y, sym_y_set, char_screen_y(mrb, ch));
+    set_field(mrb, self, O_SET_Z, RGSS_SPR_Z, sym_z_set, char_screen_z(mrb, ch));
+}
+
+// update_position: the default one, or VXAce_SP1's:
+//   move_animation(@character.screen_x - x, @character.screen_y - y)
+//   vxace_sp1_update_position   # (the default one)
+// SP1's move_animation does nothing without an animation: not called then.
+static void update_position_in(mrb_state *mrb, mrb_value self) {
+    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    if (is_original(mrb, self, O_SC_UPDATE_POS)) {
+        default_update_position(mrb, self, ch);
+        return;
+    }
+    if (!is_original(mrb, self, O_SP1_UPDATE_POS)) {
+        mrb_funcall_argv(mrb, self, sym_update_position, 0, NULL);
+        return;
+    }
+    mrb_value d[2];
+    d[0] = sub(mrb, char_screen_x(mrb, ch), sprite_x(mrb, self, RGSS_SPR_X, sym_x_get));
+    d[1] = sub(mrb, char_screen_y(mrb, ch), sprite_x(mrb, self, RGSS_SPR_Y, sym_y_get));
+    if (!is_original(mrb, self, O_MOVE_ANIM) || mrb_test(mrb_iv_get(mrb, self, sym_animation)))
+        mrb_funcall_argv(mrb, self, orig_mid[O_MOVE_ANIM], 2, d);
+    if (is_method(mrb, self, sym_sp1_inner, O_SC_UPDATE_POS)) default_update_position(mrb, self, ch);
+    else mrb_funcall_argv(mrb, self, sym_sp1_inner, 0, NULL);
+}
+
+static void clear_class_array(mrb_state *mrb, struct RClass *c, mrb_sym cv) {
+    mrb_value a = mrb_cv_get(mrb, mrb_obj_value(c), cv);
+    if (mrb_array_p(a) && RARRAY_LEN(a) == 0) return; // clearing an empty array changes nothing
+    mrb_funcall_argv(mrb, a, mrb_intern_lit(mrb, "clear"), 0, NULL);
+}
+
+// Sprite_Character#update (default), all in one go:
+//   super                # Sprite_Base#update: super; update_animation; @@ani_checker.clear; @@ani_spr_checker.clear
+//   update_bitmap; update_src_rect; update_position; update_other; update_balloon; setup_new_effect
+// Each step that a script changed is called as a method instead.
+static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
+    static struct RClass *sb, *spr;
+    if (!sb) { sb = mrb_class_get(mrb, "Sprite_Base"); spr = mrb_class_get(mrb, "Sprite"); }
+    // super: Sprite_Base#update must be the original (and Sprite#update the engine's).
+    static Memo super_ok;
+    if (!MEMO_HIT(&super_ok, sb)) {
+        struct RClass *c = sb, *c2 = spr;
+        mrb_sym upd = mrb_intern_lit(mrb, "update");
+        mrb_bool r = have[O_SB_UPDATE] && have[O_SPR_UPDATE] &&
+                     same_method(mrb_method_search_vm(mrb, &c, upd), orig[O_SB_UPDATE]) &&
+                     same_method(mrb_method_search_vm(mrb, &c2, upd), orig[O_SPR_UPDATE]);
+        MEMO_SET(&super_ok, sb, r);
+    }
+    if (!super_ok.r) return mrb_funcall_argv(mrb, self, sym_ruby_update, 0, NULL);
+    // update_animation: returns at once unless animation? (= @animation != nil)
+    if (!(is_original(mrb, self, O_SB_UPDATE_ANIM) && is_original(mrb, self, O_SB_ANIM_P) &&
+          mrb_nil_p(mrb_iv_get(mrb, self, sym_animation))))
+        mrb_funcall_argv(mrb, self, sym_update_animation, 0, NULL);
+    clear_class_array(mrb, sb, sym_ani_checker);
+    clear_class_array(mrb, sb, sym_ani_spr_checker);
+
+    // update_bitmap: only does something when graphic_changed?
+    if (is_original(mrb, self, O_SC_UPDATE_BITMAP) && is_native(mrb, self, sym_graphic_changed_m, graphic_changed)) {
+        if (mrb_test(graphic_changed_fast(mrb, self))) mrb_funcall_argv(mrb, self, sym_update_bitmap, 0, NULL);
+    } else {
+        mrb_funcall_argv(mrb, self, sym_update_bitmap, 0, NULL);
+    }
+    if (is_native(mrb, self, sym_update_src_rect_m, update_src_rect)) update_src_rect(mrb, self);
+    else mrb_funcall_argv(mrb, self, sym_update_src_rect_m, 0, NULL);
+    update_position_in(mrb, self);
+    if (is_native(mrb, self, sym_update_other_m, update_other)) update_other_in(mrb, self);
+    else mrb_funcall_argv(mrb, self, sym_update_other_m, 0, NULL);
+    // update_balloon: only while @balloon_duration > 0
+    mrb_value bd = mrb_iv_get(mrb, self, sym_balloon_duration);
+    if (!(is_original(mrb, self, O_SC_UPDATE_BALLOON) && mrb_integer_p(bd) && mrb_integer(bd) <= 0))
+        mrb_funcall_argv(mrb, self, sym_update_balloon, 0, NULL);
+    // setup_new_effect: only when an animation or balloon is about to start
+    mrb_value ch = mrb_iv_get(mrb, self, sym_character);
+    if (is_original(mrb, self, O_SC_SETUP_EFFECT) && is_original(mrb, self, O_SB_ANIM_P)) {
+        mrb_value aid = attr(mrb, ch, A_ANIM_ID);
+        mrb_bool start_anim = !(mrb_integer_p(aid) && mrb_integer(aid) <= 0) && mrb_nil_p(mrb_iv_get(mrb, self, sym_animation));
+        mrb_bool start_balloon = FALSE;
+        if (!mrb_test(mrb_iv_get(mrb, self, sym_balloon_sprite))) {
+            mrb_value bid = attr(mrb, ch, A_BALLOON_ID);
+            start_balloon = !(mrb_integer_p(bid) && mrb_integer(bid) <= 0);
+        }
+        if (start_anim || start_balloon) mrb_funcall_argv(mrb, self, sym_setup_new_effect, 0, NULL);
+    } else {
+        mrb_funcall_argv(mrb, self, sym_setup_new_effect, 0, NULL);
+    }
+    return mrb_nil_value();
 }
 
 // --- Event searches ---------------------------------------------------------
@@ -397,6 +624,7 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "update_src_rect", update_src_rect, MRB_ARGS_NONE() },
         { "update_other", update_other, MRB_ARGS_NONE() },
         { "graphic_changed?", graphic_changed, MRB_ARGS_NONE() },
+        { "update", sc_update, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
     for (size_t i = 0; i < sizeof natives / sizeof natives[0]; i++) {
@@ -418,9 +646,14 @@ void rgss_init_speedups(mrb_state *mrb) {
         "object_character?", "width", "height", "scroll_type", "width", "height",
         "tile_id", "character_name", "character_index", "pattern", "direction", "opacity", "blend_type",
         "bush_depth", "transparent", "src_rect",
+        "update", "update", "update_animation", "animation?",
+        "update_bitmap", "update_balloon", "setup_new_effect", "update_position", "update_position", "move_animation",
+        "screen_z", "screen_z", "animation_id", "balloon_id",
+        "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "set",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
-    for (int i = A_TILE_ID; i <= A_TRANSPARENT; i++) {
+    for (int i = 0; i < O_COUNT; i++) {
+        if (!((i >= A_TILE_ID && i <= A_TRANSPARENT) || i == A_ANIM_ID || i == A_BALLOON_ID)) continue;
         char iv[40];
         snprintf(iv, sizeof iv, "@%s", real_names[i]);
         attr_iv[i] = mrb_intern_cstr(mrb, iv);
@@ -436,6 +669,16 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_character, "@character"); S(sym_cw, "@cw"); S(sym_ch, "@ch"); S(sym_character_index, "@character_index");
     S(sym_set, "set"); S(sym_opacity_set, "opacity="); S(sym_blend_set, "blend_type="); S(sym_bush_set, "bush_depth=");
     S(sym_visible_set, "visible="); S(sym_ruby_update_src_rect, "__rgss_ruby_update_src_rect");
+    S(sym_screen_x, "screen_x"); S(sym_screen_y, "screen_y"); S(sym_screen_z, "screen_z");
+    S(sym_x_get, "x"); S(sym_y_get, "y"); S(sym_x_set, "x="); S(sym_y_set, "y="); S(sym_z_set, "z=");
+    S(sym_animation, "@animation"); S(sym_sp1_inner, "vxace_sp1_update_position");
+    S(sym_update_bitmap, "update_bitmap"); S(sym_update_balloon, "update_balloon");
+    S(sym_setup_new_effect, "setup_new_effect"); S(sym_update_position, "update_position");
+    S(sym_update_animation, "update_animation"); S(sym_balloon_duration, "@balloon_duration");
+    S(sym_balloon_sprite, "@balloon_sprite"); S(sym_region_z_pos, "@region_z_pos"); S(sym_first_z_pos, "@first_z_pos");
+    S(sym_priority_type, "@priority_type"); S(sym_ani_checker, "@@ani_checker"); S(sym_ani_spr_checker, "@@ani_spr_checker");
+    S(sym_ruby_update, "__rgss_ruby_update"); S(sym_update_src_rect_m, "update_src_rect");
+    S(sym_update_other_m, "update_other"); S(sym_graphic_changed_m, "graphic_changed?");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));

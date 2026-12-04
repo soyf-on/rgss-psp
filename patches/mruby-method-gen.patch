@@ -1,0 +1,51 @@
+diff --git a/include/mruby/class.h b/include/mruby/class.h
+index 33c0b90e7..c5e287a94 100644
+--- a/include/mruby/class.h
++++ b/include/mruby/class.h
+@@ -92,6 +92,8 @@ MRB_API struct RClass* mrb_class_outer(mrb_state *mrb, struct RClass *c);
+ 
+ #ifndef MRB_NO_METHOD_CACHE
+ void mrb_mc_clear_by_class(mrb_state *mrb, struct RClass* c);
++/* bumped whenever a method may resolve differently (see class.c) */
++MRB_API uint32_t mrb_method_gen;
+ #else
+ #define mrb_mc_clear_by_class(mrb,c)
+ #endif
+diff --git a/src/class.c b/src/class.c
+index 38554ad5b..51064df85 100644
+--- a/src/class.c
++++ b/src/class.c
+@@ -2818,12 +2818,17 @@ mrb_define_module_function(mrb_state *mrb, struct RClass *c, const char *name, m
+   mrb_define_module_function_id(mrb, c, mrb_intern_cstr(mrb, name), func, aspec);
+ }
+ 
++/* Bumped whenever methods may resolve differently (every method cache
++   clear): lets embedders cache their own "is this method still X" checks. */
++uint32_t mrb_method_gen;
++
+ #ifndef MRB_NO_METHOD_CACHE
+ /* clear whole method cache table */
+ MRB_API void
+ mrb_method_cache_clear(mrb_state *mrb)
+ {
+   static const struct mrb_cache_entry ce_zero ={0};
++  mrb_method_gen++;
+ 
+   for (int i=0; i<MRB_METHOD_CACHE_SIZE; i++) {
+     mrb->cache[i] = ce_zero;
+@@ -2836,6 +2841,7 @@ mrb_mc_clear_by_class(mrb_state *mrb, struct RClass *c)
+ {
+   struct mrb_cache_entry *mc = mrb->cache;
+ 
++  mrb_method_gen++;
+   for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
+     if (mc->c == c || mc->c0 == c) mc->c = NULL;
+   }
+@@ -2846,6 +2852,7 @@ mc_clear_by_id(mrb_state *mrb, mrb_sym id)
+ {
+   struct mrb_cache_entry *mc = mrb->cache;
+ 
++  mrb_method_gen++;
+   for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
+     if (mc->mid == id) mc->c = NULL;
+   }

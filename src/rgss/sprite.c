@@ -218,6 +218,41 @@ static mrb_value sprite_set_z(mrb_state *mrb, mrb_value self) {
     return mrb_fixnum_value(v);
 }
 
+// For native speedups (speedups.c): fields set the way the setters above do
+// (same clamping). Returns 0 if v isn't a Sprite.
+int rgss_sprite_set(mrb_state *mrb, mrb_value v, int field, mrb_int value) {
+    Sprite *s = mrb_data_check_get_ptr(mrb, v, &sprite_type);
+    if (!s) return 0;
+    switch (field) {
+    case RGSS_SPR_X: s->x = (int)value; break;
+    case RGSS_SPR_Y: s->y = (int)value; break;
+    case RGSS_SPR_Z: s->base.z = (int)value; break;
+    case RGSS_SPR_OPACITY: s->opacity = clamp_int((int)value, 0, 255); break;
+    case RGSS_SPR_BLEND: s->blend_type = clamp_int((int)value, 0, 2); break;
+    case RGSS_SPR_BUSH: s->bush_depth = clamp_int((int)value, 0, INT32_MAX); break;
+    case RGSS_SPR_VISIBLE: s->visible = value != 0; break;
+    default: return 0;
+    }
+    return 1;
+}
+
+int rgss_sprite_get(mrb_state *mrb, mrb_value v, int field, mrb_int *out) {
+    Sprite *s = mrb_data_check_get_ptr(mrb, v, &sprite_type);
+    if (!s) return 0;
+    switch (field) {
+    case RGSS_SPR_X: *out = s->x; break;
+    case RGSS_SPR_Y: *out = s->y; break;
+    case RGSS_SPR_Z: *out = s->base.z; break;
+    default: return 0;
+    }
+    return 1;
+}
+
+RRect *rgss_sprite_src_rect(mrb_state *mrb, mrb_value v) {
+    Sprite *s = mrb_data_check_get_ptr(mrb, v, &sprite_type);
+    return s ? s->src_rect : NULL;
+}
+
 #define FLOAT_FIELD(name)                                                      \
     static mrb_value sprite_get_##name(mrb_state *mrb, mrb_value self) {       \
         return mrb_float_value(mrb, get_sprite(mrb, self)->name);              \

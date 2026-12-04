@@ -123,6 +123,13 @@ void rgss_set_message_position(int pos);
 // directly on screen are shown bigger, centred where they'd be.
 void rgss_set_popup_mode(int on);
 
+// Direct access to a Sprite's fields for speedups.c (same clamping as the
+// setters); 0 if v isn't a Sprite.
+enum { RGSS_SPR_X, RGSS_SPR_Y, RGSS_SPR_Z, RGSS_SPR_OPACITY, RGSS_SPR_BLEND, RGSS_SPR_BUSH, RGSS_SPR_VISIBLE };
+int rgss_sprite_set(mrb_state *mrb, mrb_value v, int field, mrb_int value);
+int rgss_sprite_get(mrb_state *mrb, mrb_value v, int field, mrb_int *out);
+RRect *rgss_sprite_src_rect(mrb_state *mrb, mrb_value v);
+
 // Focus point (usually the player) in game screen coordinates; the full-size
 // map view is centred on it as far as the map allows.
 void rgss_set_camera(int x, int y);

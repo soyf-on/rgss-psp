@@ -316,7 +316,7 @@ end
 __rgss_note_original(Sprite, :src_rect)
 __rgss_speedup("  attr_reader   :bush_depth               # 茂み深さ\n") do
   %i[tile_id character_name character_index pattern direction opacity blend_type
-     bush_depth transparent].each { |a| __rgss_note_original(Game_CharacterBase, a) }
+     bush_depth transparent animation_id balloon_id].each { |a| __rgss_note_original(Game_CharacterBase, a) }
 end
 
 __rgss_speedup(<<'RUBY') do
@@ -352,6 +352,135 @@ __rgss_speedup(<<'RUBY') do
   end
 RUBY
   __rgss_install_native(Sprite_Character, :graphic_changed?)
+end
+
+# Sprite_Character#update as a whole, in C: the per-frame work for every
+# character on the map. Each step a script changed is still called as a
+# method; the rest is done directly (see sc_update in src/rgss/speedups.c).
+__rgss_note_original(Sprite, :update, "sprite_update")
+%i[x= y= z= opacity= blend_type= bush_depth= visible=].each { |m| __rgss_note_original(Sprite, m) }
+__rgss_note_original(Rect, :set, "rect_set")
+
+__rgss_speedup(<<'RUBY') do
+  def update
+    super
+    update_animation
+    @@ani_checker.clear
+    @@ani_spr_checker.clear
+  end
+  #--------------------------------------------------------------------------
+  # ● アニメーション表示中判定
+  #--------------------------------------------------------------------------
+  def animation?
+    @animation != nil
+  end
+RUBY
+  __rgss_note_original(Sprite_Base, :update, "sb_update")
+  __rgss_note_original(Sprite_Base, :animation?)
+end
+
+# (Only skipped while there's no animation, which this first line covers.)
+__rgss_speedup("  def update_animation\n    return unless animation?\n") do
+  __rgss_note_original(Sprite_Base, :update_animation) if defined?(Sprite_Base) && !defined?(Sprite_Character)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_bitmap
+    if graphic_changed?
+      @tile_id = @character.tile_id
+      @character_name = @character.character_name
+      @character_index = @character.character_index
+      if @tile_id > 0
+        set_tile_bitmap
+      else
+        set_character_bitmap
+      end
+    end
+  end
+RUBY
+  __rgss_note_original(Sprite_Character, :update_bitmap) if defined?(Sprite_Character)
+end
+
+# (Only skipped while @balloon_duration <= 0, which this first line covers.)
+__rgss_speedup("  def update_balloon\n    if @balloon_duration > 0\n") do
+  __rgss_note_original(Sprite_Character, :update_balloon) if defined?(Sprite_Character)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def setup_new_effect
+    if !animation? && @character.animation_id > 0
+      animation = $data_animations[@character.animation_id]
+      start_animation(animation)
+    end
+    if !@balloon_sprite && @character.balloon_id > 0
+      @balloon_id = @character.balloon_id
+      start_balloon
+    end
+  end
+RUBY
+  __rgss_note_original(Sprite_Character, :setup_new_effect) if defined?(Sprite_Character)
+end
+
+__rgss_speedup("  def screen_z\n    @priority_type * 100\n  end\n") do
+  __rgss_note_original(Game_CharacterBase, :screen_z) if defined?(Game_CharacterBase) && !defined?(Game_Vehicle)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def screen_z
+    return @region_z_pos if @region_z_pos
+    return @first_z_pos if @first_z_pos
+    return @priority_type * 100
+  end
+RUBY
+  __rgss_note_original(Game_CharacterBase, :screen_z, "screen_z_region")
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_position
+    self.x = @character.screen_x
+    self.y = @character.screen_y
+    self.z = @character.screen_z
+  end
+RUBY
+  __rgss_note_original(Sprite_Character, :update_position, "sc_update_position") if defined?(Sprite_Character)
+end
+
+__rgss_speedup(<<'RUBY') do
+  alias vxace_sp1_update_position update_position
+  def update_position
+    move_animation(@character.screen_x - x, @character.screen_y - y)
+    vxace_sp1_update_position
+  end
+  #--------------------------------------------------------------------------
+  # ● アニメーションの移動
+  #--------------------------------------------------------------------------
+  def move_animation(dx, dy)
+    if @animation && @animation.position != 3
+      @ani_ox += dx
+      @ani_oy += dy
+      @ani_sprites.each do |sprite|
+        sprite.x += dx
+        sprite.y += dy
+      end
+    end
+  end
+RUBY
+  __rgss_note_original(Sprite_Character, :update_position, "sp1_update_position")
+  __rgss_note_original(Sprite_Character, :move_animation)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update
+    super
+    update_bitmap
+    update_src_rect
+    update_position
+    update_other
+    update_balloon
+    setup_new_effect
+  end
+RUBY
+  __rgss_install_native(Sprite_Character, :update) if defined?(Sprite_Character)
 end
 
 # Called by boot.rb after each game script.
