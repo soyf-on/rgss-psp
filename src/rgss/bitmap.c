@@ -21,6 +21,9 @@
 #define STBI_NO_STDIO
 #include "../../vendor/stb/stb_image.h"
 
+// Blank bitmaps bigger than this are sparse (see Bitmap in rgss.h).
+#define SPARSE_MIN_PIXELS (256 * 256)
+
 static void bitmap_free(mrb_state *mrb, void *p) {
     Bitmap *b = p;
     if (b->tex) plat_tex_destroy(b->tex);
@@ -33,20 +36,90 @@ Bitmap *rgss_get_bitmap(mrb_state *mrb, mrb_value v, int allow_nil) {
     if (allow_nil && mrb_nil_p(v)) return NULL;
     Bitmap *b = mrb_data_get_ptr(mrb, v, &rgss_bitmap_type);
     if (!b) mrb_raise(mrb, E_TYPE_ERROR, "expected Bitmap");
-    if (!b->tex) rgss_raise_disposed(mrb, "bitmap");
+    if (b->disposed) rgss_raise_disposed(mrb, "bitmap");
     return b;
+}
+
+static void cover_all(Bitmap *b) { b->rx = b->ry = 0; b->tw = b->width; b->th = b->height; }
+
+uint32_t *rgss_bitmap_write(Bitmap *b, int x, int y, int w, int h, int *stride) {
+    if (w <= 0 || h <= 0) return NULL;
+    if (!b->tex || x < b->rx || y < b->ry || x + w > b->rx + b->tw || y + h > b->ry + b->th) {
+        // Grow to the union of the old area and this one.
+        int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+        // 1 transparent pixel of margin, so smooth scaling at the edge blends
+        // with transparency as it would with the full-size image.
+        if (x0 > 0) x0--;
+        if (y0 > 0) y0--;
+        if (x1 < b->width) x1++;
+        if (y1 < b->height) y1++;
+        if (b->tex) {
+            if (b->rx < x0) x0 = b->rx;
+            if (b->ry < y0) y0 = b->ry;
+            if (b->rx + b->tw > x1) x1 = b->rx + b->tw;
+            if (b->ry + b->th > y1) y1 = b->ry + b->th;
+        }
+        PlatTexture *t = plat_tex_create(x1 - x0, y1 - y0);
+        if (!t) return NULL;
+        if (b->tex) {
+            int os, ns;
+            uint32_t *np = plat_tex_pixels(t, &ns);
+            for (int j = 0; j < b->th; j++)
+                for (int i = 0; i < b->tw; i++) {
+                    // (read_px-style: the old texture may be 16-bit)
+                    uint32_t v;
+                    if (plat_tex_is16(b->tex)) v = plat_px_from16(plat_tex_pixels16(b->tex, &os)[j * os + i]);
+                    else v = plat_tex_pixels(b->tex, &os)[j * os + i];
+                    np[(j + b->ry - y0) * ns + (i + b->rx - x0)] = v;
+                }
+            plat_tex_destroy(b->tex);
+        }
+        b->tex = t;
+        b->rx = x0; b->ry = y0; b->tw = x1 - x0; b->th = y1 - y0;
+    }
+    uint32_t *p = plat_tex_pixels(b->tex, stride);
+    return p - ((long)b->ry * *stride + b->rx);
+}
+
+int rgss_bitmap_full(Bitmap *b) {
+    int stride;
+    if (b->tex && b->rx == 0 && b->ry == 0 && b->tw == b->width && b->th == b->height) return 1;
+    return rgss_bitmap_write(b, 0, 0, b->width, b->height, &stride) != NULL;
+}
+
+void rgss_bitmap_dirty(Bitmap *b) {
+    if (b->tex) plat_tex_dirty(b->tex);
+}
+
+void rgss_bitmap_draw(Bitmap *b, const PlatDraw *d) {
+    if (!b->tex || d->sw <= 0 || d->sh <= 0) return;
+    int x0 = d->sx, y0 = d->sy, x1 = d->sx + d->sw, y1 = d->sy + d->sh;
+    int cx0 = x0 > b->rx ? x0 : b->rx, cy0 = y0 > b->ry ? y0 : b->ry;
+    int cx1 = x1 < b->rx + b->tw ? x1 : b->rx + b->tw, cy1 = y1 < b->ry + b->th ? y1 : b->ry + b->th;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    PlatDraw c = *d;
+    float scx = d->dw / d->sw, scy = d->dh / d->sh;
+    c.sx = cx0 - b->rx; c.sy = cy0 - b->ry; c.sw = cx1 - cx0; c.sh = cy1 - cy0;
+    c.dx = d->dx + (d->mirror ? (x1 - cx1) : (cx0 - x0)) * scx;
+    c.dy = d->dy + (cy0 - y0) * scy;
+    c.dw = c.sw * scx;
+    c.dh = c.sh * scy;
+    plat_draw_tex(b->tex, &c);
 }
 
 static Bitmap *self_bitmap(mrb_state *mrb, mrb_value self) {
     return rgss_get_bitmap(mrb, self, 0);
 }
 
-// Pixels for writing (a 16-bit texture becomes 32-bit first).
+// Pixels for writing the whole of a just-made texture (loading).
 static uint32_t *pixels(Bitmap *b, int *stride) { return plat_tex_pixels(b->tex, stride); }
 
-// Reading a pixel without converting a 16-bit bitmap.
+// Reading a pixel (bitmap coordinates) without converting a 16-bit bitmap.
 static inline uint32_t read_px(Bitmap *b, int x, int y) {
     int stride;
+    x -= b->rx;
+    y -= b->ry;
+    if (!b->tex || x < 0 || y < 0 || x >= b->tw || y >= b->th) return 0;
     if (plat_tex_is16(b->tex)) return plat_px_from16(plat_tex_pixels16(b->tex, &stride)[y * stride + x]);
     return plat_tex_pixels(b->tex, &stride)[y * stride + x];
 }
@@ -190,6 +263,7 @@ static int load_png(const char *path, Bitmap *b, int allow16) {
         b->tex = tex;
         b->width = (int)w;
         b->height = (int)h;
+        cover_all(b);
         plat_tex_dirty(tex);
         return 0;
     }
@@ -211,6 +285,7 @@ static int load_png(const char *path, Bitmap *b, int allow16) {
     b->tex = tex;
     b->width = (int)w;
     b->height = (int)h;
+    cover_all(b);
     plat_tex_dirty(tex);
     return 0;
 }
@@ -231,6 +306,7 @@ static int load_other(const char *path, Bitmap *b) {
     }
     b->width = w;
     b->height = h;
+    cover_all(b);
     int stride;
     uint32_t *px = pixels(b, &stride);
     for (int y = 0; y < h; y++) memcpy(px + y * stride, img + (size_t)y * w * 4, (size_t)w * 4);
@@ -309,14 +385,16 @@ static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
         mrb_int w, h;
         mrb_get_args(mrb, "ii", &w, &h);
         if (w <= 0 || h <= 0) mrb_raisef(mrb, E_ARGUMENT_ERROR, "invalid bitmap size %dx%d", (int)w, (int)h);
+        b->width = (int)w;
+        b->height = (int)h;
+        if ((long)w * h > SPARSE_MIN_PIXELS) return self; // sparse: no pixels until drawn on
         b->tex = plat_tex_create((int)w, (int)h);
         if (!b->tex) { // free unused cached images and try once more
             rgss_free_memory(mrb, 1);
             b->tex = plat_tex_create((int)w, (int)h);
         }
         if (!b->tex) mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory creating %dx%d bitmap", (int)w, (int)h);
-        b->width = (int)w;
-        b->height = (int)h;
+        cover_all(b);
     }
     return self;
 }
@@ -325,16 +403,17 @@ static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
 
 static mrb_value bitmap_dispose(mrb_state *mrb, mrb_value self) {
     Bitmap *b = DATA_PTR(self);
-    if (b && b->tex) {
-        plat_tex_destroy(b->tex);
+    if (b && !b->disposed) {
+        if (b->tex) plat_tex_destroy(b->tex);
         b->tex = NULL;
+        b->disposed = 1;
     }
     return mrb_nil_value();
 }
 
 static mrb_value bitmap_disposed(mrb_state *mrb, mrb_value self) {
     Bitmap *b = DATA_PTR(self);
-    return mrb_bool_value(!b || !b->tex);
+    return mrb_bool_value(!b || b->disposed);
 }
 
 static mrb_value bitmap_width(mrb_state *mrb, mrb_value self) { return mrb_fixnum_value(self_bitmap(mrb, self)->width); }
@@ -347,10 +426,33 @@ static mrb_value bitmap_rect(mrb_state *mrb, mrb_value self) {
 
 // --- Filling ---------------------------------------------------------------
 
+// Out of memory while drawing: raise (after one try at freeing cached images).
+static uint32_t *write_or_raise(Bitmap *b, int x, int y, int w, int h, int *stride) {
+    uint32_t *px = rgss_bitmap_write(b, x, y, w, h, stride);
+    if (!px) {
+        mrb_state *mrb = rgss_mrb; // (E_RUNTIME_ERROR needs it)
+        rgss_free_memory(mrb, 1);
+        px = rgss_bitmap_write(b, x, y, w, h, stride);
+        if (!px) mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory drawing on a %dx%d bitmap", b->width, b->height);
+    }
+    return px;
+}
+
 static void fill(Bitmap *b, int x, int y, int w, int h, uint32_t p) {
     if (!clip_to(b, &x, &y, &w, &h)) return;
+    if (p == 0) { // clearing: only where there are pixels already
+        if (!b->tex) return;
+        int x1 = x + w, y1 = y + h;
+        if (x < b->rx) x = b->rx;
+        if (y < b->ry) y = b->ry;
+        if (x1 > b->rx + b->tw) x1 = b->rx + b->tw;
+        if (y1 > b->ry + b->th) y1 = b->ry + b->th;
+        w = x1 - x;
+        h = y1 - y;
+        if (w <= 0 || h <= 0) return;
+    }
     int stride;
-    uint32_t *px = pixels(b, &stride);
+    uint32_t *px = write_or_raise(b, x, y, w, h, &stride);
     for (int j = y; j < y + h; j++) {
         uint32_t *row = px + j * stride + x;
         for (int i = 0; i < w; i++) row[i] = p;
@@ -399,6 +501,12 @@ static mrb_value bitmap_clear_rect(mrb_state *mrb, mrb_value self) {
 
 static mrb_value bitmap_clear(mrb_state *mrb, mrb_value self) {
     Bitmap *b = self_bitmap(mrb, self);
+    if ((long)b->width * b->height > SPARSE_MIN_PIXELS && b->tex) { // blank again: drop the pixels
+        plat_tex_destroy(b->tex);
+        b->tex = NULL;
+        b->tw = b->th = 0;
+        return self;
+    }
     fill(b, 0, 0, b->width, b->height, 0);
     return self;
 }
@@ -419,7 +527,7 @@ static mrb_value bitmap_gradient_fill_rect(mrb_state *mrb, mrb_value self) {
     if (!clip_to(b, &x, &y, &w, &h)) return self;
     int span = vertical ? r.height : r.width;
     int stride;
-    uint32_t *px = pixels(b, &stride);
+    uint32_t *px = write_or_raise(b, x, y, w, h, &stride);
     for (int j = y; j < y + h; j++) {
         for (int i = x; i < x + w; i++) {
             int pos = vertical ? j - y0 : i - x0;
@@ -451,8 +559,10 @@ static mrb_value bitmap_set_pixel(mrb_state *mrb, mrb_value self) {
     mrb_value c;
     mrb_get_args(mrb, "iio", &x, &y, &c);
     if (x < 0 || y < 0 || x >= b->width || y >= b->height) return self;
+    uint32_t p = color_to_px(rgss_get_color(mrb, c));
+    if (p == 0 && read_px(b, (int)x, (int)y) == 0) return self; // stays blank
     int stride;
-    pixels(b, &stride)[y * stride + x] = color_to_px(rgss_get_color(mrb, c));
+    write_or_raise(b, (int)x, (int)y, 1, 1, &stride)[y * stride + x] = p;
     plat_tex_dirty(b->tex);
     return self;
 }
@@ -464,21 +574,28 @@ static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
                  Bitmap *src, RRect sr, int opacity) {
     if (opacity <= 0 || sr.width <= 0 || sr.height <= 0 || dw <= 0 || dh <= 0) return;
     if (opacity > 255) opacity = 255;
+    if (!src->tex) return; // nothing drawn on the source: all transparent
+    int cx = dx, cy = dy, cw = dw, ch = dh;
+    if (!clip_to(dst, &cx, &cy, &cw, &ch)) return;
     int ss, ds;
-    uint32_t *dp = pixels(dst, &ds);
+    uint32_t *dp = write_or_raise(dst, cx, cy, cw, ch, &ds);
+    // (after growing dst: src may be the same bitmap)
     int src16 = plat_tex_is16(src->tex);
     uint32_t *sp = src16 ? NULL : plat_tex_pixels(src->tex, &ss);
     uint16_t *sp16 = src16 ? plat_tex_pixels16(src->tex, &ss) : NULL;
+    int sx0 = src->rx, sy0 = src->ry, sx1 = src->rx + src->tw, sy1 = src->ry + src->th;
+    if (sp) sp -= (long)sy0 * ss + sx0;
+    if (sp16) sp16 -= (long)sy0 * ss + sx0;
     for (int j = 0; j < dh; j++) {
         int y = dy + j;
         if (y < 0 || y >= dst->height) continue;
         int sy = sr.y + (int)((long)j * sr.height / dh);
-        if (sy < 0 || sy >= src->height) continue;
+        if (sy < sy0 || sy >= sy1) continue;
         for (int i = 0; i < dw; i++) {
             int x = dx + i;
             if (x < 0 || x >= dst->width) continue;
             int sx = sr.x + (int)((long)i * sr.width / dw);
-            if (sx < 0 || sx >= src->width) continue;
+            if (sx < sx0 || sx >= sx1) continue;
             uint32_t *d = &dp[y * ds + x];
             *d = blend_over(*d, src16 ? plat_px_from16(sp16[sy * ss + sx]) : sp[sy * ss + sx], opacity);
         }
@@ -511,26 +628,32 @@ static mrb_value bitmap_stretch_blt(mrb_state *mrb, mrb_value self) {
 // --- Effects ---------------------------------------------------------------
 
 // blur: 3x3 box blur (one pass), like RGSS's soft blur.
+// Only the drawn area (grown by the 1-pixel reach) changes: further out
+// everything is and stays transparent.
 static void box_blur(Bitmap *b) {
+    if (!b->tex) return;
+    int gx = b->rx - 1, gy = b->ry - 1, gw = b->tw + 2, gh = b->th + 2;
+    if (!clip_to(b, &gx, &gy, &gw, &gh)) return;
     int stride;
-    uint32_t *px = pixels(b, &stride);
-    int w = b->width, h = b->height;
+    uint32_t *px = write_or_raise(b, gx, gy, gw, gh, &stride);
+    int ox = b->rx, oy = b->ry, w = b->tw, h = b->th; // the (grown) area
     uint32_t *src = malloc((size_t)w * h * 4);
     if (!src) return;
-    for (int y = 0; y < h; y++) memcpy(src + y * w, px + y * stride, (size_t)w * 4);
+    for (int y = 0; y < h; y++) memcpy(src + y * w, px + (long)(y + oy) * stride + ox, (size_t)w * 4);
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             int r = 0, g = 0, bl = 0, a = 0, n = 0;
             for (int j = y - 1; j <= y + 1; j++) {
-                if (j < 0 || j >= h) continue;
+                if (j + oy < 0 || j + oy >= b->height) continue;
                 for (int i = x - 1; i <= x + 1; i++) {
-                    if (i < 0 || i >= w) continue;
+                    if (i + ox < 0 || i + ox >= b->width) continue;
+                    n++;
+                    if (i < 0 || j < 0 || i >= w || j >= h) continue; // outside the area: transparent
                     uint32_t p = src[j * w + i];
                     r += PX_R(p); g += PX_G(p); bl += PX_B(p); a += PX_A(p);
-                    n++;
                 }
             }
-            px[y * stride + x] = PX(r / n, g / n, bl / n, a / n);
+            px[(long)(y + oy) * stride + x + ox] = PX(r / n, g / n, bl / n, a / n);
         }
     }
     free(src);
@@ -550,8 +673,9 @@ static mrb_value bitmap_radial_blur(mrb_state *mrb, mrb_value self) {
     mrb_get_args(mrb, "ii", &angle, &division);
     angle = clamp_int((int)angle, 0, 360);
     division = clamp_int((int)division, 2, 100);
+    if (!b->tex) return self; // blank stays blank
     int stride;
-    uint32_t *px = pixels(b, &stride);
+    uint32_t *px = write_or_raise(b, 0, 0, b->width, b->height, &stride);
     int w = b->width, h = b->height;
     uint32_t *src = malloc((size_t)w * h * 4);
     if (!src) return self;
@@ -589,11 +713,11 @@ static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
     mrb_int hue;
     mrb_get_args(mrb, "i", &hue);
     int shift = (int)(((hue % 360) + 360) % 360);
-    if (shift == 0) return self;
-    int stride;
-    uint32_t *px = pixels(b, &stride);
-    for (int y = 0; y < b->height; y++) {
-        for (int x = 0; x < b->width; x++) {
+    if (shift == 0 || !b->tex) return self;
+    int stride; // transparent black has no hue: only the drawn area can change
+    uint32_t *px = write_or_raise(b, b->rx, b->ry, b->tw, b->th, &stride);
+    for (int y = b->ry; y < b->ry + b->th; y++) {
+        for (int x = b->rx; x < b->rx + b->tw; x++) {
             uint32_t p = px[y * stride + x];
             int r = PX_R(p), g = PX_G(p), bl = PX_B(p);
             int mx = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
@@ -632,15 +756,18 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
     Bitmap *src = rgss_get_bitmap(mrb, orig, 0);
     Bitmap *b = mrb_calloc(mrb, 1, sizeof *b);
     b->loaded_frame = rgss_frame_count();
-    b->tex = plat_tex_create(src->width, src->height);
     b->width = src->width;
     b->height = src->height;
     mrb_data_init(self, b, &rgss_bitmap_type);
+    if (!src->tex) return self; // a blank sparse bitmap: so is the copy
+    b->tex = plat_tex_create(src->tw, src->th);
     if (!b->tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory copying bitmap");
+    b->rx = src->rx; b->ry = src->ry; b->tw = src->tw; b->th = src->th;
     int ds;
     uint32_t *dp = pixels(b, &ds);
-    for (int y = 0; y < src->height; y++)
-        for (int x = 0; x < src->width; x++) dp[y * ds + x] = read_px(src, x, y);
+    for (int y = 0; y < src->th; y++)
+        for (int x = 0; x < src->tw; x++) dp[y * ds + x] = read_px(src, x + src->rx, y + src->ry);
+    plat_tex_dirty(b->tex);
     // A copied Font would otherwise be shared between the two bitmaps.
     return self;
 }
@@ -649,8 +776,8 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
 // graphics some games use only as name tags).
 static mrb_value bitmap_blank(mrb_state *mrb, mrb_value self) {
     Bitmap *b = self_bitmap(mrb, self);
-    for (int y = 0; y < b->height; y++)
-        for (int x = 0; x < b->width; x++)
+    for (int y = b->ry; y < b->ry + b->th && b->tex; y++)
+        for (int x = b->rx; x < b->rx + b->tw; x++)
             if (PX_A(read_px(b, x, y))) return mrb_false_value();
     return mrb_true_value();
 }
@@ -659,7 +786,7 @@ static mrb_value bitmap_blank(mrb_state *mrb, mrb_value self) {
 static mrb_value bitmap_bytes(mrb_state *mrb, mrb_value self) {
     Bitmap *b = DATA_PTR(self);
     if (!b || !b->tex) return mrb_fixnum_value(0);
-    return mrb_fixnum_value((mrb_int)b->width * b->height * (plat_tex_is16(b->tex) ? 2 : 4));
+    return mrb_fixnum_value((mrb_int)b->tw * b->th * (plat_tex_is16(b->tex) ? 2 : 4));
 }
 
 // --- Setup -----------------------------------------------------------------

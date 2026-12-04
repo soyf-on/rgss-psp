@@ -44,12 +44,32 @@ static inline int rtable_get(const RTable *t, int x, int y, int z) {
 
 // --- Bitmap --------------------------------------------------------------
 
+// Pixels live in `tex`, which covers the area (rx, ry, tw, th) of the
+// bitmap; everything outside it is transparent. Loaded images cover all of
+// it. Big blank bitmaps start with no texture at all and grow it to cover
+// what gets drawn ("sparse"): some scripts make several full-screen bitmaps
+// just to draw a small gauge on each, which wouldn't fit in a PSP's memory.
 typedef struct {
-    PlatTexture *tex; // NULL once disposed
+    PlatTexture *tex; // NULL: nothing drawn yet (or disposed)
     int width, height;
+    int rx, ry, tw, th;   // the area tex covers
+    int disposed;
     unsigned use_mark;    // == the current mark: shown by something (memory.c)
     int loaded_frame;     // Graphics.frame_count when created
 } Bitmap;
+
+// Pixels to write the (already clipped) area x, y, w, h: grows the texture
+// to cover it first. Indexed in bitmap coordinates: p[y * stride + x].
+// NULL if out of memory.
+extern mrb_state *rgss_mrb;
+uint32_t *rgss_bitmap_write(Bitmap *b, int x, int y, int w, int h, int *stride);
+// Makes the texture cover the whole bitmap (for code that needs all of it).
+// 0 if out of memory.
+int rgss_bitmap_full(Bitmap *b);
+void rgss_bitmap_dirty(Bitmap *b);
+// Draws part of a bitmap: d's source rect is in bitmap coordinates; only
+// the part the texture covers is drawn (the rest is transparent anyway).
+void rgss_bitmap_draw(Bitmap *b, const PlatDraw *d);
 
 extern const struct mrb_data_type rgss_bitmap_type;
 

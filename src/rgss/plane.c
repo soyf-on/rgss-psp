@@ -158,6 +158,7 @@ static void draw_plane(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     Plane *p = (Plane *)d;
     Bitmap *b = p->bitmap;
     if (!p->visible || !b || !b->tex || p->opacity == 0 || p->zoom_x <= 0 || p->zoom_y <= 0) return;
+    if (!rgss_bitmap_full(b)) return; // tiling needs the whole image
     RRect area;
     rgss_viewport_area(p->base.viewport, &area);
     if (!p->base.viewport) rgss_visible_area(&area); // covers whatever is on screen in this layout

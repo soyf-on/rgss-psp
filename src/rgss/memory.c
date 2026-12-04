@@ -71,7 +71,7 @@ int rgss_free_memory(mrb_state *mrb, int force) {
 // Bitmap#__in_use?: shown by something at the last marking, or just loaded.
 static mrb_value bitmap_in_use(mrb_state *mrb, mrb_value self) {
     Bitmap *b = mrb_data_check_get_ptr(mrb, self, &rgss_bitmap_type);
-    if (!b || !b->tex) return mrb_false_value();
+    if (!b || b->disposed) return mrb_false_value();
     return mrb_bool_value(b->use_mark == cur_mark || rgss_frame_count() - b->loaded_frame < RECENT_FRAMES);
 }
 

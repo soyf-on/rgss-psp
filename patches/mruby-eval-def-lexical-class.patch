@@ -1,0 +1,22 @@
+diff --git a/mrbgems/mruby-eval/src/eval.c b/mrbgems/mruby-eval/src/eval.c
+index 9d87ceea0..0e5baf7a5 100644
+--- a/mrbgems/mruby-eval/src/eval.c
++++ b/mrbgems/mruby-eval/src/eval.c
+@@ -114,6 +114,17 @@ create_proc_from_string(mrb_state *mrb, const char *s, mrb_int len, mrb_value bi
+   }
+   if (scope) {
+     target_class = MRB_PROC_TARGET_CLASS(scope);
++    /* Inside a singleton method (`def self.foo` in `class C`), a `def` in
++       the evaluated string defines an instance method of C, as in CRuby: the
++       class is the method's lexical one (where it was written), not the
++       singleton class it was called through. In `class << self`, that
++       lexical class is the singleton class itself. */
++    if (target_class && target_class->tt == MRB_TT_SCLASS && !MRB_PROC_CFUNC_P(scope)) {
++      const struct RProc *m = scope;
++      while (m && !MRB_PROC_SCOPE_P(m)) m = m->upper;
++      if (m && m->upper && !MRB_PROC_CFUNC_P(m->upper) && MRB_PROC_TARGET_CLASS(m->upper))
++        target_class = MRB_PROC_TARGET_CLASS(m->upper);
++    }
+     if (!MRB_PROC_CFUNC_P(scope)) {
+       if (e == NULL) {
+         /* when `binding` is nil */

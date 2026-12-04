@@ -10,7 +10,10 @@ void rgss_raise_disposed(mrb_state *mrb, const char *what) {
     mrb_raisef(mrb, rgss_error_class, "disposed %s", what);
 }
 
+mrb_state *rgss_mrb; // for the few places without one at hand
+
 void rgss_init(mrb_state *mrb) {
+    rgss_mrb = mrb;
     rgss_error_class = mrb_define_class(mrb, "RGSSError", mrb->eStandardError_class);
     rgss_quit_class = mrb_define_class(mrb, "RGSSQuit", mrb->eException_class);
 

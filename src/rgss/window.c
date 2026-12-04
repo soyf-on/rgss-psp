@@ -246,7 +246,7 @@ BOOL_FIELD(active) BOOL_FIELD(visible) BOOL_FIELD(arrows_visible) BOOL_FIELD(pau
 static void blit(Bitmap *b, int sx, int sy, int sw, int sh, float dx, float dy, float dw, float dh, int alpha) {
     if (dw <= 0 || dh <= 0 || alpha <= 0) return;
     PlatDraw d = { sx, sy, sw, sh, dx, dy, dw, dh, (unsigned char)clamp_int(alpha, 0, 255), PLAT_BLEND_NORMAL, 0 };
-    plat_draw_tex(b->tex, &d);
+    rgss_bitmap_draw(b, &d);
 }
 
 // CPU compositing into a cache image: copies src rect (sx,sy,sw,sh) of the
@@ -367,7 +367,8 @@ static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     plat_stage = stage;
 #endif
     if (!w->visible || w->openness == 0 || w->width <= 0 || w->height <= 0) return;
-    Bitmap *skin = w->skin && w->skin->tex ? w->skin : NULL;
+    // (a skin drawn by a script may be sparse: the CPU code needs all of it)
+    Bitmap *skin = w->skin && !w->skin->disposed && rgss_bitmap_full(w->skin) ? w->skin : NULL;
 
     // While opening/closing the window grows from its vertical centre.
     int wx = off_x + w->x;
@@ -402,7 +403,7 @@ static void draw_window(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
 
     if (!skin) return;
     // Scroll arrows when contents extend past the visible area.
-    if (w->arrows_visible && c && c->tex) {
+    if (w->arrows_visible && c && !c->disposed) {
         int mx = wx + w->width / 2, my = wy + w->height / 2;
         if (w->oy > 0) blit(skin, 88, 16, 16, 8, mx - 8, wy + 4, 16, 8, 255);
         if (w->oy + ch < c->height) blit(skin, 88, 40, 16, 8, mx - 8, wy + w->height - 12, 16, 8, 255);

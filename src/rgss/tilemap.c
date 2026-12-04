@@ -86,7 +86,7 @@ static Bitmap *sheet_bitmap(mrb_state *mrb, Tilemap *t, int i) {
     if (!mrb_array_p(t->bitmaps) || i >= RARRAY_LEN(t->bitmaps)) return NULL;
     mrb_value v = RARRAY_PTR(t->bitmaps)[i];
     Bitmap *b = mrb_data_check_get_ptr(mrb, v, &rgss_bitmap_type);
-    return b && b->tex ? b : NULL;
+    return b && b->tex && rgss_bitmap_full(b) ? b : NULL;
 }
 
 static void flush_quads(mrb_state *mrb, Tilemap *t) {

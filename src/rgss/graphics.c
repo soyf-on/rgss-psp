@@ -208,7 +208,8 @@ static mrb_value gfx_snap_to_bitmap(mrb_state *mrb, mrb_value self) {
     mrb_value bmp = mrb_obj_new(mrb, mrb_class_get(mrb, "Bitmap"), 2, args);
     Bitmap *b = rgss_get_bitmap(mrb, bmp, 0);
     int stride;
-    uint32_t *px = plat_tex_pixels(b->tex, &stride);
+    uint32_t *px = rgss_bitmap_write(b, 0, 0, plat_game_w, plat_game_h, &stride);
+    if (!px) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory for snap_to_bitmap");
     for (int y = 0; y < plat_game_h; y++)
         for (int x = 0; x < plat_game_w; x++)
             px[y * stride + x] = dev[(y * PLAT_SCREEN_H / plat_game_h) * PLAT_SCREEN_W + x * PLAT_SCREEN_W / plat_game_w];

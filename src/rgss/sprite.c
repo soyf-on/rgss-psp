@@ -240,7 +240,7 @@ static void draw_part(Sprite *s, RRect src, float dx, float dy, int y0, int y1, 
         .alpha = (unsigned char)opacity, .blend = (unsigned char)s->blend_type,
         .mirror = (unsigned char)s->mirror,
     };
-    plat_draw_tex(s->bitmap->tex, &d);
+    rgss_bitmap_draw(s->bitmap, &d);
 }
 
 static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {

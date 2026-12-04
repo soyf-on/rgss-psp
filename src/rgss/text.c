@@ -267,8 +267,21 @@ static void render_mask(const FontSpec *fs, const char *s, size_t len,
 // too wide instead of cutting it off).
 static void blend_mask(Bitmap *b, const unsigned char *mask, int mw, int mh,
                        int dx, int dy, int dw, const RColor *c) {
+    // Only the part that's on the bitmap gets pixels.
+    int ax = dx, ay = dy, aw = dw, ah = mh;
+    if (ax < 0) { aw += ax; ax = 0; }
+    if (ay < 0) { ah += ay; ay = 0; }
+    if (ax + aw > b->width) aw = b->width - ax;
+    if (ay + ah > b->height) ah = b->height - ay;
+    if (aw <= 0 || ah <= 0) return;
     int stride;
-    uint32_t *px = plat_tex_pixels(b->tex, &stride);
+    uint32_t *px = rgss_bitmap_write(b, ax, ay, aw, ah, &stride);
+    if (!px) {
+        mrb_state *mrb = rgss_mrb; // (E_RUNTIME_ERROR needs it)
+        rgss_free_memory(mrb, 1);
+        px = rgss_bitmap_write(b, ax, ay, aw, ah, &stride);
+        if (!px) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory drawing text");
+    }
     uint32_t col = PX((int)c->red, (int)c->green, (int)c->blue, 0);
     for (int y = 0; y < mh; y++) {
         int ty = dy + y;
@@ -357,7 +370,7 @@ static mrb_value bitmap_draw_text(mrb_state *mrb, mrb_value self) {
     }
     blend_mask(b, mask, mw, mh, dx, dy, dw, &fs.color);
     free(mask);
-    plat_tex_dirty(b->tex);
+    rgss_bitmap_dirty(b);
     return self;
 }
 
