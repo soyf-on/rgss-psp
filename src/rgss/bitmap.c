@@ -528,16 +528,20 @@ static mrb_value bitmap_gradient_fill_rect(mrb_state *mrb, mrb_value self) {
     int span = vertical ? r.height : r.width;
     int stride;
     uint32_t *px = write_or_raise(b, x, y, w, h, &stride);
-    for (int j = y; j < y + h; j++) {
-        for (int i = x; i < x + w; i++) {
-            int pos = vertical ? j - y0 : i - x0;
-            double t = span > 1 ? (double)pos / (span - 1) : 0;
-            px[j * stride + i] = PX((int)(c1.red + (c2.red - c1.red) * t),
-                                    (int)(c1.green + (c2.green - c1.green) * t),
-                                    (int)(c1.blue + (c2.blue - c1.blue) * t),
-                                    (int)(c1.alpha + (c2.alpha - c1.alpha) * t));
-        }
+    // The colour depends only on the position along the gradient: work it out
+    // once per column (or row), in single-precision floats (fast on the PSP).
+    int len = vertical ? h : w;
+    uint32_t line_buf[256], *line = len <= 256 ? line_buf : malloc((size_t)len * 4);
+    if (!line) return self;
+    for (int k = 0; k < len; k++) {
+        int pos = vertical ? y + k - y0 : x + k - x0;
+        float t = span > 1 ? (float)pos / (span - 1) : 0;
+        line[k] = PX((int)(c1.red + (float)(c2.red - c1.red) * t), (int)(c1.green + (float)(c2.green - c1.green) * t),
+                     (int)(c1.blue + (float)(c2.blue - c1.blue) * t), (int)(c1.alpha + (float)(c2.alpha - c1.alpha) * t));
     }
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++) px[j * stride + i] = line[vertical ? j - y : i - x];
+    if (line != line_buf) free(line);
     plat_tex_dirty(b->tex);
     return self;
 }
@@ -666,7 +670,9 @@ static mrb_value bitmap_blur(mrb_state *mrb, mrb_value self) {
 }
 
 // radial_blur(angle, division): averages `division` copies of the image
-// rotated across `angle` degrees around its centre.
+// rotated across `angle` degrees around its centre. Integer math (the PSP
+// has no hardware doubles): each copy's source position is stepped along a
+// row by fixed-point additions.
 static mrb_value bitmap_radial_blur(mrb_state *mrb, mrb_value self) {
     Bitmap *b = self_bitmap(mrb, self);
     mrb_int angle, division;
@@ -678,36 +684,46 @@ static mrb_value bitmap_radial_blur(mrb_state *mrb, mrb_value self) {
     uint32_t *px = write_or_raise(b, 0, 0, b->width, b->height, &stride);
     int w = b->width, h = b->height;
     uint32_t *src = malloc((size_t)w * h * 4);
-    if (!src) return self;
+    int *acc = malloc((size_t)w * 4 * sizeof(int));
+    if (!src || !acc) { free(src); free(acc); return self; }
     for (int y = 0; y < h; y++) memcpy(src + y * w, px + y * stride, (size_t)w * 4);
-    double cx = (w - 1) / 2.0, cy = (h - 1) / 2.0;
-    double cs[100], sn[100];
+    float cx = (w - 1) / 2.0f, cy = (h - 1) / 2.0f;
+    int32_t cs[100], sn[100]; // 16.16
     for (int k = 0; k < division; k++) {
-        double t = ((double)k / (division - 1) - 0.5) * angle * 3.14159265358979 / 180.0;
-        cs[k] = cos(t);
-        sn[k] = sin(t);
+        float t = ((float)k / (division - 1) - 0.5f) * angle * 3.14159265f / 180.0f;
+        cs[k] = (int32_t)(cosf(t) * 65536.0f);
+        sn[k] = (int32_t)(sinf(t) * 65536.0f);
     }
     for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            int r = 0, g = 0, bl = 0, a = 0, n = 0;
-            for (int k = 0; k < division; k++) {
-                int sx = (int)(cx + (x - cx) * cs[k] - (y - cy) * sn[k] + 0.5);
-                int sy = (int)(cy + (x - cx) * sn[k] + (y - cy) * cs[k] + 0.5);
-                n++;
-                if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
-                uint32_t p = src[sy * w + sx];
-                r += PX_R(p); g += PX_G(p); bl += PX_B(p); a += PX_A(p);
+        memset(acc, 0, (size_t)w * 4 * sizeof(int));
+        for (int k = 0; k < division; k++) {
+            // source position for x = 0, +0.5 for rounding; then + (cos, sin) per pixel
+            float fx = cx + (0 - cx) * cs[k] / 65536.0f - (y - cy) * sn[k] / 65536.0f + 0.5f;
+            float fy = cy + (0 - cx) * sn[k] / 65536.0f + (y - cy) * cs[k] / 65536.0f + 0.5f;
+            int32_t sx = (int32_t)(fx * 65536.0f), sy = (int32_t)(fy * 65536.0f);
+            for (int x = 0; x < w; x++, sx += cs[k], sy += sn[k]) {
+                int ix = sx >> 16, iy = sy >> 16;
+                if (ix < 0 || iy < 0 || ix >= w || iy >= h) continue;
+                uint32_t p = src[iy * w + ix];
+                int *a = acc + x * 4;
+                a[0] += PX_R(p); a[1] += PX_G(p); a[2] += PX_B(p); a[3] += PX_A(p);
             }
-            px[y * stride + x] = PX(r / n, g / n, bl / n, a / n);
+        }
+        int n = (int)division;
+        for (int x = 0; x < w; x++) {
+            int *a = acc + x * 4;
+            px[y * stride + x] = PX(a[0] / n, a[1] / n, a[2] / n, a[3] / n);
         }
     }
     free(src);
+    free(acc);
     plat_tex_dirty(b->tex);
     return self;
 }
 
 // hue_change(degrees): rotates every pixel's hue (HSV), keeping saturation,
-// brightness and alpha.
+// brightness and alpha. Single-precision floats: the PSP has no hardware
+// doubles, and this runs over whole animation sheets.
 static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
     Bitmap *b = self_bitmap(mrb, self);
     mrb_int hue;
@@ -724,15 +740,15 @@ static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
             int mn = r < g ? (r < bl ? r : bl) : (g < bl ? g : bl);
             int d = mx - mn;
             if (d == 0) continue; // grey: no hue
-            double h;
-            if (mx == r) h = 60.0 * (g - bl) / d;
-            else if (mx == g) h = 60.0 * (bl - r) / d + 120;
-            else h = 60.0 * (r - g) / d + 240;
-            h = fmod(h + shift + 360.0, 360.0);
+            float h;
+            if (mx == r) h = 60.0f * (g - bl) / d;
+            else if (mx == g) h = 60.0f * (bl - r) / d + 120;
+            else h = 60.0f * (r - g) / d + 240;
+            h = fmodf(h + shift + 360.0f, 360.0f);
             // back to RGB with the same max (value) and min
-            double hp = h / 60.0;
-            double xfrac = d * (1 - fabs(fmod(hp, 2.0) - 1));
-            double rr, gg, bb;
+            float hp = h / 60.0f;
+            float xfrac = d * (1 - fabsf(fmodf(hp, 2.0f) - 1));
+            float rr, gg, bb;
             switch ((int)hp) {
             case 0: rr = d; gg = xfrac; bb = 0; break;
             case 1: rr = xfrac; gg = d; bb = 0; break;
@@ -741,7 +757,7 @@ static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
             case 4: rr = xfrac; gg = 0; bb = d; break;
             default: rr = d; gg = 0; bb = xfrac; break;
             }
-            px[y * stride + x] = PX((int)(rr + mn + 0.5), (int)(gg + mn + 0.5), (int)(bb + mn + 0.5), PX_A(p));
+            px[y * stride + x] = PX((int)(rr + mn + 0.5f), (int)(gg + mn + 0.5f), (int)(bb + mn + 0.5f), PX_A(p));
         }
     }
     plat_tex_dirty(b->tex);
