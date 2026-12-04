@@ -41,6 +41,7 @@ enum {
     // Game_CharacterBase#update and what it calls
     O_GCB_UPDATE_ANIM, O_GCB_ANIME_COUNT, O_MOVING, O_JUMPING, O_RMS, O_RMS_8DIR, O_DASH,
     O_GCB_UPDATE_STOP, O_GC_UPDATE_STOP, O_GE_UPDATE_STOP, O_VAR_GET,
+    O_ALIVE_MEMBERS,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -58,6 +59,7 @@ static const char *const slot_names[O_COUNT] = {
     "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "rect_set",
     "update_animation_c", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed_8dir", "dash?",
     "gcb_update_stop", "gc_update_stop", "ge_update_stop", "variables_get",
+    "alive_members",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
@@ -780,6 +782,17 @@ static mrb_value events_starting(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// __rgss_original?(obj, "slot"): obj's method for that slot is the recorded one.
+static mrb_value original_p(mrb_state *mrb, mrb_value self) {
+    mrb_value obj;
+    const char *slot;
+    mrb_get_args(mrb, "oz", &obj, &slot);
+    for (int i = 0; i < O_COUNT; i++)
+        if (!strcmp(slot, slot_names[i])) return mrb_bool_value(is_original(mrb, obj, i));
+    mrb_raisef(mrb, E_ARGUMENT_ERROR, "unknown speedup slot %s", slot);
+    return mrb_nil_value();
+}
+
 // __rgss_install_native(klass, :name): replaces klass#name with the native
 // version above, keeping the Ruby one as __rgss_ruby_<name> for fallback.
 static mrb_value install_native(mrb_state *mrb, mrb_value self) {
@@ -825,6 +838,7 @@ void rgss_init_speedups(mrb_state *mrb) {
         "x=", "y=", "z=", "opacity=", "blend_type=", "bush_depth=", "visible=", "set",
         "update_animation", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed", "dash?",
         "update_stop", "update_stop", "update_stop", "[]",
+        "alive_members",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -866,6 +880,7 @@ void rgss_init_speedups(mrb_state *mrb) {
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
     mrb_define_method(mrb, k, "__rgss_install_native", install_native, MRB_ARGS_ARG(2, 1));
+    mrb_define_method(mrb, k, "__rgss_original?", original_p, MRB_ARGS_REQ(2));
     mrb_define_method(mrb, k, "__rgss_events_at", events_at, MRB_ARGS_REQ(4));
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
 }

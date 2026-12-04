@@ -10,8 +10,11 @@
 
 $__rgss_speedups = []
 
+# original: the code as a String, or an Array of pieces that must all be
+# present (for code with comment lines in between).
 def __rgss_speedup(original, &install)
-  $__rgss_speedups << [original.gsub("\n", "\r\n"), original, install]
+  pieces = original.is_a?(Array) ? original : [original]
+  $__rgss_speedups << [pieces.map { |o| o.gsub("\n", "\r\n") }, pieces, install]
 end
 
 # Game_CharacterBase: `@character_name[0, 1]` makes a new string on every
@@ -555,13 +558,103 @@ RUBY
   __rgss_install_native(Game_CharacterBase, :update, "gcb_update") if defined?(Game_CharacterBase) && !defined?(Game_Character)
 end
 
+# Game_Pictures#each: no compacted copy of the 100 picture slots each call
+# (pictures are only created by event commands, never during these loops).
+__rgss_speedup(<<'RUBY') do
+  def each
+    @data.compact.each {|picture| yield picture } if block_given?
+  end
+end
+RUBY
+  Game_Pictures.class_eval do
+    def each
+      return unless block_given?
+      data = @data
+      n = data.size
+      i = 0
+      while i < n
+        picture = data[i]
+        yield picture unless picture.nil?
+        i += 1
+      end
+    end
+  end
+end
+
+# Game_Unit#all_dead? (checked every frame for game over): no array of the
+# living members, while alive_members is the default.
+__rgss_speedup(<<'RUBY') do
+  def alive_members
+    members.select {|member| member.alive? }
+  end
+RUBY
+  __rgss_note_original(Game_Unit, :alive_members)
+end
+
+__rgss_speedup(<<'RUBY') do
+  def all_dead?
+    alive_members.empty?
+  end
+RUBY
+  Game_Unit.class_eval do
+    def all_dead?
+      return alive_members.empty? unless __rgss_original?(self, "alive_members")
+      members.each {|member| return false if member.alive? }
+      true
+    end
+  end
+end
+
+# Creava's parallax floor script: a regexp compiled every frame (mruby
+# doesn't keep literal regexps) only to test the name's prefix.
+__rgss_speedup([<<'RUBY', <<'RUBY2', <<'RUBY3'.chomp]) do
+def update_parallax
+if @parallax_name != $game_map.parallax_name
+@parallax_name = $game_map.parallax_name
+@parallax.bitmap.dispose if @parallax.bitmap
+@parallax.bitmap = Cache.parallax(@parallax_name)
+Graphics.frame_reset
+end
+RUBY
+if /^yuka/ =~ @parallax_name
+@parallax.ox = $game_map.display_x * 32
+@parallax.oy = $game_map.display_y * 32
+RUBY2
+else
+@parallax.ox = $game_map.parallax_ox(@parallax.bitmap)
+@parallax.oy = $game_map.parallax_oy(@parallax.bitmap)
+end
+end
+end
+RUBY3
+  Spriteset_Map.class_eval do
+    def update_parallax
+      if @parallax_name != $game_map.parallax_name
+        @parallax_name = $game_map.parallax_name
+        @parallax.bitmap.dispose if @parallax.bitmap
+        @parallax.bitmap = Cache.parallax(@parallax_name)
+        Graphics.frame_reset
+      end
+      name = @parallax_name
+      yuka = name.is_a?(String) ? (name.start_with?("yuka") || name.include?("\nyuka")) : (/^yuka/ =~ name)
+      if yuka
+        @parallax.ox = $game_map.display_x * 32
+        @parallax.oy = $game_map.display_y * 32
+      else
+        @parallax.ox = $game_map.parallax_ox(@parallax.bitmap)
+        @parallax.oy = $game_map.parallax_oy(@parallax.bitmap)
+      end
+    end
+  end
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
   $__rgss_speedups.each do |entry|
     crlf, lf, install = entry
-    next unless code.include?(crlf) || code.include?(lf)
+    next unless crlf.all? { |piece| code.include?(piece) } || lf.all? { |piece| code.include?(piece) }
     install.call
-    puts "[speedup] #{lf.strip.split("\n").first}"
+    puts "[speedup] #{lf.first.strip.split("\n").first}"
   end
 end
