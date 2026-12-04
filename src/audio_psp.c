@@ -10,6 +10,7 @@
 #include <psputility.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MP3_FRAME 1152
 #define MIX_BLOCK 1024
@@ -17,7 +18,7 @@
 typedef struct {
     // set by the game thread (under the stream's lock)
     volatile int cmd;            // CMD_*
-    char path[256];
+    char path[512];
     long start, loop_start, loop_end;
     volatile int vol;            // 0-256
     volatile int paused;
@@ -130,7 +131,12 @@ static int stream_thread(SceSize args, void *argp) {
         stream_feed(s);
         short *pcm;
         int bytes = sceMp3Decode(s->handle, &pcm);
-        int n = bytes > 0 ? bytes / 4 : 0;
+        if (bytes < 0) { // a broken file: stop instead of retrying forever
+            printf("[audio] decode error %08x in %s\n", bytes, s->path);
+            stream_close(s);
+            continue;
+        }
+        int n = bytes / 4;
         int at_end = n == 0;
         // the part of this frame before the loop end, after any seek skip
         int from = s->skip < n ? s->skip : n;
@@ -219,7 +225,14 @@ static void wake(Stream *s) { sceKernelSignalSema(s->sema, 1); }
 void plat_stream_play(int ch, const char *path, int volume, long start, long loop_start, long loop_end) {
     if (!audio_ok) return;
     Stream *s = &streams[ch];
-    snprintf(s->path, sizeof s->path, "%s", path);
+    // Absolute: threads other than the main one have no current directory
+    // for sceIoOpen (newlib's fopen adds it itself).
+    if (strchr(path, ':')) snprintf(s->path, sizeof s->path, "%s", path);
+    else {
+        char cwd[200];
+        if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
+        snprintf(s->path, sizeof s->path, "%s/%s", cwd, path);
+    }
     s->start = start;
     s->loop_start = loop_start;
     s->loop_end = loop_end;
