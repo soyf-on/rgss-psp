@@ -65,6 +65,7 @@ static void render_stream(Stream *s, int16_t *out, int frames) {
             close_stream(s);
             return;
         }
+        if (n == 0 && rc == MPG123_NEW_FORMAT) continue; // (format notice, no samples yet)
         int at_end = (s->loop_end >= 0 && s->pos >= s->loop_end) || rc == MPG123_DONE || (n == 0 && rc != MPG123_OK);
         if (at_end) { // loop
             long to = s->loop_start >= 0 ? s->loop_start : 0;

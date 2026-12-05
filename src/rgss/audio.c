@@ -62,6 +62,7 @@ static mrb_value stream_play(mrb_state *mrb, int ch, const char *name, mrb_int v
     }
     long ls, le;
     read_loop(path, &ls, &le);
+    if (getenv("RGSS_AUDIO_LOG")) printf("[audiolog] play ch%d %s vol %d pos %ld loop %ld-%ld\n", ch, path, (int)vol, (long)pos, ls, le);
     plat_stream_play(ch, path, clamp_vol(vol), pos > 0 ? (long)pos : 0, ls, le);
     snprintf(cur_path[ch], sizeof cur_path[ch], "%s", path);
     return mrb_nil_value();
@@ -82,6 +83,7 @@ static mrb_value audio_bgs_play(mrb_state *mrb, mrb_value self) {
 }
 
 static mrb_value stream_stop(int ch) {
+    if (getenv("RGSS_AUDIO_LOG")) printf("[audiolog] stop ch%d\n", ch);
     plat_stream_stop(ch);
     cur_path[ch][0] = '\0';
     return mrb_nil_value();

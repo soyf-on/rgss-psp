@@ -30,6 +30,8 @@ typedef struct {
     long pos;                    // samples decoded so far (decoder output position)
     int skip;                    // samples to drop after a seek inside a frame
     int errors;                  // decode errors in a row
+    int fed_eof;                 // the whole file has been given to the decoder
+    long size;                   // file size
     volatile int active;
     SceUID sema;                 // wakes the thread for commands
     int channel;                 // sceAudio channel
@@ -69,6 +71,7 @@ static int stream_feed(Stream *s) {
         int n = sceIoRead(s->fd, dst, towrite);
         if (n < 0) return 0;
         sceMp3NotifyAddStreamData(s->handle, n);
+        if (n == 0 || srcpos + n >= s->size) s->fed_eof = 1;
         if (n == 0) break;
     }
     return 1;
@@ -79,6 +82,7 @@ static void stream_seek(Stream *s, long pos) {
     if (pos < 0) pos = 0;
     int frame = (int)(pos / MP3_FRAME);
     sceMp3ResetPlayPositionByFrame(s->handle, frame);
+    s->fed_eof = 0;
     stream_feed(s);
     s->pos = (long)frame * MP3_FRAME;
     s->skip = (int)(pos - s->pos);
@@ -91,7 +95,9 @@ static int stream_open(Stream *s) {
     SceMp3InitArg arg;
     memset(&arg, 0, sizeof arg);
     arg.mp3StreamStart = 0;
-    arg.mp3StreamEnd = sceIoLseek32(s->fd, 0, PSP_SEEK_END);
+    s->size = sceIoLseek32(s->fd, 0, PSP_SEEK_END);
+    s->fed_eof = 0;
+    arg.mp3StreamEnd = s->size;
     arg.mp3Buf = s->mp3buf;
     arg.mp3BufSize = sizeof s->mp3buf;
     arg.pcmBuf = (SceUChar8 *)s->pcmbuf;
@@ -133,16 +139,20 @@ static int stream_thread(SceSize args, void *argp) {
         stream_feed(s);
         short *pcm;
         int bytes = sceMp3Decode(s->handle, &pcm);
-        // Negative: an error, or (on some firmware) the end of the stream:
-        // loop as at the end, but a file that keeps failing is stopped.
-        if (bytes < 0) {
-            if (++s->errors > 3) {
-                printf("[audio] decode error %08x in %s\n", bytes, s->path);
-                stream_close(s);
+        // Nothing decoded: the end of the track only once the whole file has
+        // been fed to the decoder; before that the decoder is just waiting
+        // for data (or had a hiccup), so feed it and try again. (Treating
+        // that as the end restarted the track every ~1 s of buffered audio.)
+        if (bytes <= 0) {
+            if (!s->fed_eof) {
+                if (++s->errors > 200) {
+                    printf("[audio] decoder stuck (%08x) in %s\n", bytes, s->path);
+                    stream_close(s);
+                }
                 continue;
             }
             bytes = 0;
-        } else if (bytes > 0) {
+        } else {
             s->errors = 0;
         }
         int n = bytes / 4;
