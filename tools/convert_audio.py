@@ -112,6 +112,16 @@ def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     out_dir = os.path.join(sys.argv[1], "Audio")
+    # Never write into a source (or a Steam install): the output overwriting
+    # the files it reads from destroys them. Paths are resolved, so a
+    # symlinked output folder pointing into a source is caught too.
+    real_out = os.path.realpath(out_dir)
+    for src in sys.argv[2:]:
+        real_src = os.path.realpath(src)
+        if real_out == real_src or real_out.startswith(real_src + os.sep) or real_src.startswith(real_out + os.sep):
+            raise SystemExit(f"refusing: output {real_out} overlaps source {real_src}")
+    if "/steamapps/" in real_out:
+        raise SystemExit(f"refusing: output {real_out} is inside a Steam library")
     files = collect(sys.argv[2:])
     jobs = [(kind, base, path, out_dir) for (kind, base), path in sorted(files.items())]
     print(f"{len(jobs)} files")
