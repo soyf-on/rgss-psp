@@ -520,6 +520,8 @@ static void *arena_alloc(size_t size, PlatTexture *owner) {
     return NULL;
 }
 
+void plat_sleep_us(unsigned long us) { sceKernelDelayThread((SceUInt)us); }
+
 long plat_reserved_free(void) {
     long used = 0;
     for (int i = 0; i < nblocks; i++) used += (long)blocks[i].size;

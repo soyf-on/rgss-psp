@@ -21,7 +21,8 @@ static unsigned frames_total; // never reset by scripts
 static unsigned long t_frame_end, sum_script, sum_draw, sum_end, max_total;
 static unsigned stat_frames, stat_slow;
 static double tot_script, tot_draw; // since start, for Graphics.__perf
-static int skip_total; // frames not drawn (frame skipping, below)
+static int skip_total; // frames not drawn (frame pacing, below)
+static int pace_div = 1; // drawing every pace_div-th frame
 
 static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned long t_end) {
     unsigned long script = t_frame_end ? t_start - t_frame_end : 0;
@@ -44,11 +45,11 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
     t_frame_end = t_end;
     if (++stat_frames == 300) {
         printf("[perf] per frame: script %.1f ms, draw %.1f ms, wait %.1f ms | worst %.1f ms, %u/300 slow"
-               " | draws %u, glyphs %u new/%u cached, window rebuilds %u, skipped %d\n",
+               " | draws %u, glyphs %u new/%u cached, window rebuilds %u, skipped %d, pace 1/%d\n",
                sum_script / 300 / 1000.0, sum_draw / 300 / 1000.0, sum_end / 300 / 1000.0,
                max_total / 1000.0, stat_slow, plat_draw_count / 300,
                rgss_perf.glyph_renders / 300, rgss_perf.glyph_hits / 300, rgss_perf.window_rebuilds / 300,
-               skip_total);
+               skip_total, pace_div);
         skip_total = 0;
         plat_report_memory();
         plat_log_commit();
@@ -86,38 +87,60 @@ static void draw_frozen(int alpha) {
 
 // One frame: the scene (unless frozen), the frozen image on top with
 // frozen_alpha (0 = none), then brightness. Waits for the next 1/60 s.
-// Frame skipping: when the game falls more than a frame behind real time,
-// the next frames (at most MAX_SKIP in a row) aren't drawn, so the game's
-// own speed stays closer to normal on slow scenes.
+// Frame pacing. The game's logic must run 60 times a second; when the PSP
+// can't also draw every frame, drawing only every 2nd (or 3rd) frame, always
+// the same pattern, keeps motion even -- skipping whenever we happen to fall
+// behind gave irregular steps (judder). The divisor follows the measured
+// cost of a frame (script time every frame + drawing time when drawn), with
+// hysteresis so it doesn't flap. At divisor > 1 the logic is held to 60/s by
+// sleeping when ahead (drawn frames no longer wait for each vblank).
 #define FRAME_US 16683
-#define MAX_SKIP 2
-static unsigned long next_due; // when the next frame should be shown
-static int skipped;
+#define PACE_MAX 3
+static unsigned long next_due;     // when the next logical frame is due
+static unsigned long pace_prev_end; // end of the previous frame (script time = gap to the next)
+static float ema_script, ema_draw; // averages, microseconds
+static int pace_votes;
+int rgss_pace_div(void) { return pace_div; }
 
-static int skip_this_frame(void) {
+static int skip_this_frame(unsigned long now) {
     if (plat_deterministic) return 0;
-    unsigned long now = plat_time_us();
-    if (!next_due || now > next_due + 6 * FRAME_US) next_due = now; // too far behind: start over
+    if (pace_prev_end && now > pace_prev_end) {
+        float sc = (float)(now - pace_prev_end);
+        if (sc > 200000) sc = 200000; // (a loading hitch shouldn't swing the average)
+        ema_script += (sc - ema_script) * 0.05f;
+    }
+    // the smallest divisor whose cost fits a frame, with a margin
+    int want = 1;
+    while (want < PACE_MAX && ema_script + ema_draw / want > 15500) want++;
+    if (want > pace_div) {
+        if (++pace_votes > 30) { pace_div = want; pace_votes = 0; }       // ~0.5 s too slow: step down
+    } else if (want < pace_div && ema_script + ema_draw / (pace_div - 1) < 13500) {
+        if (++pace_votes > 180) { pace_div--; pace_votes = 0; }           // ~3 s comfortably fast: step up
+    } else {
+        pace_votes = 0;
+    }
+    if (!next_due || now > next_due + 6 * FRAME_US) next_due = now; // far behind: start the schedule over
+    if (pace_div > 1 && now + 1000 < next_due) plat_sleep_us(next_due - now); // don't run ahead of 60/s
     next_due += FRAME_US;
-    if (now > next_due && skipped < MAX_SKIP) {
-        skipped++;
+    if (pace_div > 1 && frames_total % pace_div != 0) {
         skip_total++;
         return 1;
     }
-    skipped = 0;
     return 0;
 }
 
 static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     unsigned long t_start = plat_time_us();
     plat_poll();
-    if (skip_this_frame()) {
+    if (skip_this_frame(t_start)) {
         perf_frame(t_start, t_start, plat_time_us());
+        pace_prev_end = plat_time_us();
         frame_count++;
         frames_total++;
         if (!plat_running()) mrb_raise(mrb, rgss_quit_class, "quit requested");
         return;
     }
+    unsigned long t_draw = plat_time_us(), wait0 = plat_wait_us;
     plat_begin_frame(0xFF000000);
     if (frozen) {
         draw_frozen(255);
@@ -130,7 +153,13 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
         plat_fill_rect(0, 0, PLAT_SCREEN_W, PLAT_SCREEN_H, (unsigned)(255 - brightness) << 24);
     unsigned long t_drawn = plat_time_us();
     plat_end_frame();
+    {   // drawing cost of this frame, without waiting for the GPU/vblank
+        unsigned long now = plat_time_us(), waited = plat_wait_us - wait0;
+        float dc = (float)((now - t_draw) > waited ? (now - t_draw) - waited : 0);
+        ema_draw += (dc - ema_draw) * 0.1f;
+    }
     perf_frame(t_start, t_drawn, plat_time_us());
+    pace_prev_end = plat_time_us();
     maybe_profile_report(mrb);
     frame_count++;
     frames_total++;
@@ -283,6 +312,14 @@ static mrb_value gfx_camera(mrb_state *mrb, mrb_value self) {
 static mrb_value gfx_frame_reset(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
 
 // Graphics.__perf -> [frames, script ms, draw ms] since start (dev tools).
+extern unsigned long rgss_image_load_us, rgss_image_loads, rgss_image_load_bytes;
+// Graphics.__load_stats -> [image loads, ms spent, KB of pixels] since start (dev)
+static mrb_value gfx_load_stats(mrb_state *mrb, mrb_value self) {
+    mrb_value v[3] = { mrb_int_value(mrb, (mrb_int)rgss_image_loads), mrb_float_value(mrb, rgss_image_load_us / 1000.0f),
+                       mrb_int_value(mrb, (mrb_int)(rgss_image_load_bytes / 1024)) };
+    return mrb_ary_new_from_values(mrb, 3, v);
+}
+
 static mrb_value gfx_method_gen(mrb_state *mrb, mrb_value self) { return mrb_int_value(mrb, (mrb_int)mrb_method_gen); }
 
 static mrb_value gfx_perf(mrb_state *mrb, mrb_value self) {
@@ -359,6 +396,7 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "__perf", gfx_perf, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "__method_gen", gfx_method_gen, MRB_ARGS_NONE());
+    mrb_define_module_function(mrb, m, "__load_stats", gfx_load_stats, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_rate", gfx_get_frame_rate, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_rate=", gfx_set_frame_rate, MRB_ARGS_REQ(1));

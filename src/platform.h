@@ -51,6 +51,8 @@ enum {
 
 // Microseconds from some fixed point (for timing).
 unsigned long plat_time_us(void);
+// Lets the CPU idle (other threads run) for about this long.
+void plat_sleep_us(unsigned long us);
 // Draw calls made so far, and microseconds spent waiting for the GPU/display
 // (for performance stats; the caller resets them).
 extern unsigned plat_draw_count;

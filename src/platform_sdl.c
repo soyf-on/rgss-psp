@@ -61,6 +61,7 @@ static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 int plat_deterministic;
 long plat_reserved_free(void) { return 0; }
+void plat_sleep_us(unsigned long us) { SDL_Delay((Uint32)((us + 999) / 1000)); }
 static long shot_frames[64], frame_no;
 static int nshots;
 
@@ -232,8 +233,10 @@ void plat_end_frame(void) {
     Uint64 freq = SDL_GetPerformanceFrequency();
     next_frame += freq / 60;
     Uint64 now = SDL_GetPerformanceCounter();
-    if (now < next_frame)
+    if (now < next_frame) {
         SDL_Delay((Uint32)((next_frame - now) * 1000 / freq));
+        plat_wait_us += (unsigned long)((SDL_GetPerformanceCounter() - now) * 1000000 / freq);
+    }
     else if (now - next_frame > freq / 4)
         next_frame = now; // fell far behind (e.g. window dragged): don't try to catch up
 }
