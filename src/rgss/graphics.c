@@ -95,11 +95,15 @@ static void draw_frozen(int alpha) {
 // hysteresis so it doesn't flap. At divisor > 1 the logic is held to 60/s by
 // sleeping when ahead (drawn frames no longer wait for each vblank).
 #define FRAME_US 16683
-#define PACE_MAX 3
+// Players found the steady 30/20 fps of PACE_MAX > 1 laggier than 60 with an
+// occasional skipped frame, so the divisor stays 1 and frames are skipped
+// only to catch up (at most MAX_SKIP in a row).
+#define PACE_MAX 1
+#define MAX_SKIP 2
 static unsigned long next_due;     // when the next logical frame is due
 static unsigned long pace_prev_end; // end of the previous frame (script time = gap to the next)
 static float ema_script, ema_draw; // averages, microseconds
-static int pace_votes;
+static int pace_votes, skipped;
 int rgss_pace_div(void) { return pace_div; }
 
 static int skip_this_frame(unsigned long now) {
@@ -126,6 +130,12 @@ static int skip_this_frame(unsigned long now) {
         skip_total++;
         return 1;
     }
+    if (pace_div == 1 && now > next_due && skipped < MAX_SKIP) { // behind: catch up
+        skipped++;
+        skip_total++;
+        return 1;
+    }
+    skipped = 0;
     return 0;
 }
 

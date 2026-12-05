@@ -1,0 +1,32 @@
+--- a/src/gc.c
++++ b/src/gc.c
+@@ -819,7 +819,16 @@
+         capacity += MRB_HEAP_PAGE_SIZE;
+       }
+       if (gc->live_after_mark + MRB_HEAP_PAGE_SIZE/2 < capacity) {
+-        mrb_full_gc(mrb);
++        /* rgss-psp: a full collection here is a pause long enough to see
++           (~160 ms for 130k objects on a PSP). While the heap is under 1.5x
++           the live set, grow instead and let the incremental cycle reclaim
++           (starting one now if none is running). */
++        if (capacity > gc->live_after_mark + gc->live_after_mark / 2) {
++          mrb_full_gc(mrb);
++        }
++        else if (gc->state == MRB_GC_STATE_ROOT && gc->gc_debt < 0) {
++          gc->gc_debt = 0;
++        }
+       }
+     }
+     if (gc->free_heaps == NULL) {
+@@ -1770,7 +1779,10 @@
+     limit = gc->step_limit;
+   }
+   result = gc_drive(mrb, gc, limit, FALSE);
+-  gc->gc_debt -= (mrb_int)result;
++  /* rgss-psp: step_ratio/100 units of work per allocation (upstream: one),
++     so a cycle over a big heap finishes before the free slots run out --
++     otherwise the allocator falls back to a full collection, a long pause. */
++  gc->gc_debt -= (mrb_int)(result * 100 / (gc->step_ratio > 100 ? gc->step_ratio : 100));
+   return result;
+ }
+ 

@@ -36,7 +36,48 @@ static int encode_path(const char *path, char *out, size_t outsize) {
 
 static const char *find_case_insensitive(const char *path, char *buf, size_t bufsize);
 
+static const char *find_path_uncached(const char *path, char *buf, size_t bufsize);
+
+// Game asset lookups (Audio/, Graphics/) are remembered, found or not: the
+// files don't change during play, and on the PSP each lookup costs memory
+// stick accesses -- a name in a different case meant reading the whole
+// folder, ~160 ms for Audio/SE, on every Audio.se_play.
+#define PATH_CACHE 512
+static struct { char *key, *val; } path_cache[PATH_CACHE]; // val NULL = not found
+static unsigned path_hash(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
+}
+
 const char *rgss_find_path(const char *path, char *buf, size_t bufsize) {
+    if (strncasecmp(path, "Audio/", 6) != 0 && strncasecmp(path, "Graphics/", 9) != 0)
+        return find_path_uncached(path, buf, bufsize);
+    unsigned h = path_hash(path) % PATH_CACHE;
+    for (unsigned i = 0; i < PATH_CACHE; i++) {
+        unsigned k = (h + i) % PATH_CACHE;
+        if (!path_cache[k].key) break;
+        if (!strcmp(path_cache[k].key, path)) {
+            const char *v = path_cache[k].val;
+            if (!v) return NULL;
+            if (!strcmp(v, path)) return path;
+            if (strlen(v) >= bufsize) return NULL;
+            strcpy(buf, v);
+            return buf;
+        }
+    }
+    const char *r = find_path_uncached(path, buf, bufsize);
+    for (unsigned i = 0; i < PATH_CACHE / 2; i++) { // (stops caching when half full)
+        unsigned k = (h + i) % PATH_CACHE;
+        if (path_cache[k].key) continue;
+        path_cache[k].key = strdup(path);
+        path_cache[k].val = r ? strdup(r) : NULL;
+        break;
+    }
+    return r;
+}
+
+static const char *find_path_uncached(const char *path, char *buf, size_t bufsize) {
     struct stat st;
     if (stat(path, &st) == 0) return path;
     char enc[512];
@@ -82,6 +123,7 @@ static const char *find_case_insensitive(const char *path, char *buf, size_t buf
         comp = slash ? slash + 1 : NULL;
     }
     free(work);
+    if (result) printf("[fs] %s matched as %s (different case: slow to look up)\n", path, result);
     return result;
 }
 

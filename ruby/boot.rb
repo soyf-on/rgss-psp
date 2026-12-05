@@ -41,6 +41,16 @@ def load_data(path)
   r
 end
 
+# Garbage collection in small steps spread over the frames (see
+# patches/mruby-gc-incremental-pace.patch): 8 units of work per allocated
+# object, at most ~2000 per step (about 1 ms on a PSP), a new cycle after the
+# heap grows by 20%. The defaults let the heap run out of free slots between
+# cycles, and the fallback full collection froze the game for ~160 ms every
+# ~40 frames on busy maps.
+GC.interval_ratio = 120
+GC.step_ratio = 800
+GC.step_limit = 2000
+
 def __rgss_boot
   t0 = Time.now
   $RGSS_SCRIPTS = load_data("Data/Scripts.rvdata2")

@@ -38,6 +38,7 @@ typedef struct {
     unsigned char mp3buf[16 * 1024] __attribute__((aligned(64)));
     short pcmbuf[MP3_FRAME * 2 * 2] __attribute__((aligned(64)));
     short outbuf[MP3_FRAME * 2] __attribute__((aligned(64)));
+    int outn;                    // samples waiting in outbuf
 } Stream;
 
 enum { CMD_NONE, CMD_PLAY, CMD_STOP };
@@ -59,6 +60,7 @@ static void stream_close(Stream *s) {
         s->fd = -1;
     }
     s->active = 0;
+    s->outn = 0;
 }
 
 // Feeds the decoder from the file while it wants data. 0 on read error.
@@ -165,28 +167,25 @@ static int stream_thread(SceSize args, void *argp) {
             upto = s->loop_end > s->pos ? (int)(s->loop_end - s->pos) : 0;
             at_end = 1;
         }
-        int count = upto - from;
-        if (count > 0) {
-            // volume (with fades) into a full-size block for the output channel
-            for (int i = 0; i < MP3_FRAME; i++) {
-                int l = 0, r = 0;
-                if (i < count) {
-                    int v = s->vol;
-                    if (s->fade_total) {
-                        v = v * s->fade_left / s->fade_total;
-                        if (s->fade_left > 0) s->fade_left--;
-                    }
-                    if (s->in_total) {
-                        v = v * (s->in_total - s->in_left) / s->in_total;
-                        if (--s->in_left <= 0) s->in_total = 0;
-                    }
-                    l = (pcm[2 * (from + i)] * v) >> 8;
-                    r = (pcm[2 * (from + i) + 1] * v) >> 8;
-                }
-                s->outbuf[2 * i] = (short)l;
-                s->outbuf[2 * i + 1] = (short)r;
+        // volume (with fades) into full blocks for the output channel; a
+        // partial frame (at the loop point, or after a seek) is continued by
+        // the next one instead of padded with silence, which clicked
+        for (int i = from; i < upto; i++) {
+            int v = s->vol;
+            if (s->fade_total) {
+                v = v * s->fade_left / s->fade_total;
+                if (s->fade_left > 0) s->fade_left--;
             }
-            sceAudioOutputBlocking(s->channel, PSP_AUDIO_VOLUME_MAX, s->outbuf);
+            if (s->in_total) {
+                v = v * (s->in_total - s->in_left) / s->in_total;
+                if (--s->in_left <= 0) s->in_total = 0;
+            }
+            s->outbuf[2 * s->outn] = (short)((pcm[2 * i] * v) >> 8);
+            s->outbuf[2 * s->outn + 1] = (short)((pcm[2 * i + 1] * v) >> 8);
+            if (++s->outn == MP3_FRAME) {
+                sceAudioOutputBlocking(s->channel, PSP_AUDIO_VOLUME_MAX, s->outbuf);
+                s->outn = 0;
+            }
         }
         s->pos += n;
         if (s->fade_total && s->fade_left <= 0) {
