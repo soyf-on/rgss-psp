@@ -60,6 +60,7 @@ unsigned long plat_time_us(void) {
 static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 int plat_deterministic;
+long plat_reserved_free(void) { return 0; }
 static long shot_frames[64], frame_no;
 static int nshots;
 

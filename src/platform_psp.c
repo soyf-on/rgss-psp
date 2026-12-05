@@ -520,6 +520,12 @@ static void *arena_alloc(size_t size, PlatTexture *owner) {
     return NULL;
 }
 
+long plat_reserved_free(void) {
+    long used = 0;
+    for (int i = 0; i < nblocks; i++) used += (long)blocks[i].size;
+    return arena ? (long)arena_size - used : 0;
+}
+
 static void arena_free(void *p) {
     for (int i = 0; i < nblocks; i++)
         if (blocks[i].p == p) {

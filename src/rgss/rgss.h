@@ -55,7 +55,9 @@ typedef struct {
     int rx, ry, tw, th;   // the area tex covers
     int disposed;
     unsigned use_mark;    // == the current mark: shown by something (memory.c)
-    int loaded_frame;     // Graphics.frame_count when created
+    unsigned used_frame;  // frame (rgss_frames_total) it was created or last drawn from
+    char *file;           // loaded from this file (malloc'd), or NULL
+    int modified;         // drawn on since it was loaded
 } Bitmap;
 
 // Pixels to write the (already clipped) area x, y, w, h: grows the texture
@@ -67,6 +69,8 @@ uint32_t *rgss_bitmap_write(Bitmap *b, int x, int y, int w, int h, int *stride);
 // 0 if out of memory.
 int rgss_bitmap_full(Bitmap *b);
 void rgss_bitmap_dirty(Bitmap *b);
+// Drops the decoded images kept after dispose (see bitmap.c); memory.c.
+void rgss_bitmap_recent_clear(void);
 // Draws part of a bitmap: d's source rect is in bitmap coordinates; only
 // the part the texture covers is drawn (the rest is transparent anyway).
 void rgss_bitmap_draw(Bitmap *b, const PlatDraw *d);
@@ -152,6 +156,7 @@ void rgss_drawables_mark(mrb_state *mrb);
 // Returns how many were freed.
 int rgss_free_memory(mrb_state *mrb, int force);
 int rgss_frame_count(void);
+unsigned rgss_frames_total(void); // frames since start (scripts can't reset it)
 
 // Draws everything; called by Graphics.update.
 void rgss_render_all(mrb_state *mrb);

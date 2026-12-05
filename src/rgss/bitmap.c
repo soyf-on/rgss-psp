@@ -24,9 +24,90 @@
 // Blank bitmaps bigger than this are sparse (see Bitmap in rgss.h).
 #define SPARSE_MIN_PIXELS (256 * 256)
 
+// --- Recently disposed images -----------------------------------------------
+// VX Ace's default scripts dispose some cached images right after use (every
+// face drawn in a message box is loaded again for the next one). Reading and
+// decoding a PNG from the memory stick is slow on the PSP, so the decoded
+// pixels of an image loaded from a file and disposed unchanged are kept for a
+// while; loading the same file again takes them instead of decoding.
+#define RECENT_MAX 16
+#define RECENT_BYTES (3L * 1024 * 1024)
+#define RECENT_ITEM_MAX (1L * 1024 * 1024)
+static struct { char *path; PlatTexture *tex; int w, h; long bytes; unsigned age; } recent[RECENT_MAX];
+static unsigned recent_clock;
+
+static long tex_bytes_of(Bitmap *b) { return (long)b->tw * b->th * (plat_tex_is16(b->tex) ? 2 : 4); }
+
+static void recent_drop(int i) {
+    plat_tex_destroy(recent[i].tex);
+    free(recent[i].path);
+    recent[i].tex = NULL;
+    recent[i].path = NULL;
+}
+
+void rgss_bitmap_recent_clear(void) {
+    for (int i = 0; i < RECENT_MAX; i++)
+        if (recent[i].tex) recent_drop(i);
+}
+
+// Gives up b's texture: kept if it's an unchanged image from a file, else freed.
+static void release_tex(Bitmap *b) {
+    if (b->tex) {
+        long bytes = tex_bytes_of(b);
+        if (b->file && !b->modified && bytes <= RECENT_ITEM_MAX) {
+            long total = bytes;
+            int slot = -1;
+            for (int i = 0; i < RECENT_MAX; i++) {
+                if (recent[i].tex) total += recent[i].bytes;
+                else if (slot < 0) slot = i;
+            }
+            while (total > RECENT_BYTES || slot < 0) { // make room: drop the oldest
+                int old = -1;
+                for (int i = 0; i < RECENT_MAX; i++)
+                    if (recent[i].tex && (old < 0 || recent[i].age < recent[old].age)) old = i;
+                if (old < 0) break;
+                total -= recent[old].bytes;
+                recent_drop(old);
+                if (slot < 0) slot = old;
+            }
+            recent[slot].path = b->file;
+            recent[slot].tex = b->tex;
+            recent[slot].w = b->width;
+            recent[slot].h = b->height;
+            recent[slot].bytes = bytes;
+            recent[slot].age = ++recent_clock;
+            b->file = NULL;
+        } else {
+            plat_tex_destroy(b->tex);
+        }
+        b->tex = NULL;
+    }
+    free(b->file);
+    b->file = NULL;
+}
+
+// Takes a kept image of that file, if there is one.
+static int recent_take(Bitmap *b, const char *path) {
+    for (int i = 0; i < RECENT_MAX; i++) {
+        if (!recent[i].tex || strcmp(recent[i].path, path) != 0) continue;
+        b->tex = recent[i].tex;
+        b->width = recent[i].w;
+        b->height = recent[i].h;
+        b->rx = b->ry = 0;
+        b->tw = b->width;
+        b->th = b->height;
+        b->file = recent[i].path;
+        b->modified = 0;
+        recent[i].tex = NULL;
+        recent[i].path = NULL;
+        return 1;
+    }
+    return 0;
+}
+
 static void bitmap_free(mrb_state *mrb, void *p) {
     Bitmap *b = p;
-    if (b->tex) plat_tex_destroy(b->tex);
+    release_tex(b);
     mrb_free(mrb, b);
 }
 
@@ -44,6 +125,7 @@ static void cover_all(Bitmap *b) { b->rx = b->ry = 0; b->tw = b->width; b->th = 
 
 uint32_t *rgss_bitmap_write(Bitmap *b, int x, int y, int w, int h, int *stride) {
     if (w <= 0 || h <= 0) return NULL;
+    b->modified = 1;
     if (!b->tex || x < b->rx || y < b->ry || x + w > b->rx + b->tw || y + h > b->ry + b->th) {
         // Grow to the union of the old area and this one.
         int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
@@ -346,6 +428,7 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
     int allow16 = !strstr(lower, "titles") && !strstr(lower, "parallaxes") && !strstr(lower, "pictures") &&
                   !strstr(lower, "battlebacks");
     plat_trace_line("load image %s", real);
+    if (recent_take(b, real)) return; // decoded already
     int r = load_png(real, b, allow16);
     if (r == 1) {
         printf("[file] libpng couldn't read %s: %s\n", real, png_err_msg);
@@ -368,13 +451,14 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
         printf("[file] can't decode %s\n", path);
         plat_log_commit();
         mrb_raisef(mrb, E_RUNTIME_ERROR, "failed to load image %s", path);
-    }
+    }    b->file = strdup(real);
+    b->modified = 0;
 }
 
 // Bitmap.new(filename) / Bitmap.new(width, height)
 static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
     Bitmap *b = mrb_calloc(mrb, 1, sizeof *b);
-    b->loaded_frame = rgss_frame_count();
+    b->used_frame = rgss_frames_total();
     mrb_data_init(self, b, &rgss_bitmap_type);
 
     if (mrb_get_argc(mrb) == 1) {
@@ -404,8 +488,7 @@ static mrb_value bitmap_init(mrb_state *mrb, mrb_value self) {
 static mrb_value bitmap_dispose(mrb_state *mrb, mrb_value self) {
     Bitmap *b = DATA_PTR(self);
     if (b && !b->disposed) {
-        if (b->tex) plat_tex_destroy(b->tex);
-        b->tex = NULL;
+        release_tex(b);
         b->disposed = 1;
     }
     return mrb_nil_value();
@@ -579,6 +662,7 @@ static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
     if (opacity <= 0 || sr.width <= 0 || sr.height <= 0 || dw <= 0 || dh <= 0) return;
     if (opacity > 255) opacity = 255;
     if (!src->tex) return; // nothing drawn on the source: all transparent
+    src->used_frame = rgss_frames_total(); // drawn from: still needed (memory.c)
     int cx = dx, cy = dy, cw = dw, ch = dh;
     if (!clip_to(dst, &cx, &cy, &cw, &ch)) return;
     int ss, ds;
@@ -771,7 +855,7 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
     mrb_get_args(mrb, "o", &orig);
     Bitmap *src = rgss_get_bitmap(mrb, orig, 0);
     Bitmap *b = mrb_calloc(mrb, 1, sizeof *b);
-    b->loaded_frame = rgss_frame_count();
+    b->used_frame = rgss_frames_total();
     b->width = src->width;
     b->height = src->height;
     mrb_data_init(self, b, &rgss_bitmap_type);

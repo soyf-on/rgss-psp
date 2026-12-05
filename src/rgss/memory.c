@@ -19,16 +19,17 @@
 
 static unsigned cur_mark = 1;
 
-// Keep images loaded within this many frames (2 s): a script may have just
-// loaded one and be about to assign it.
-#define RECENT_FRAMES 120
+// Keep images loaded or drawn from (copied into a window: faces, icons)
+// within this many frames (10 s): scripts reuse them.
+#define RECENT_FRAMES 600
 
 // Memory use (bytes) above which unused cached images get freed. PSP: the
-// heap is ~38 MB; leave room for decoding a big image. Desktop: no limit
+// heap is ~38 MB, 14 MB of it the big-texture region (counted as used, empty
+// or not); this leaves ~6 MB free for decoding images and Ruby objects. Desktop: no limit
 // unless RGSS_MEM_BUDGET_KB is set (for testing eviction).
 static long budget(void) {
 #ifdef PSP
-    return 24L * 1024 * 1024;
+    return 31L * 1024 * 1024;
 #else
     static long b = -1;
     if (b < 0) b = getenv("RGSS_MEM_BUDGET_KB") ? atol(getenv("RGSS_MEM_BUDGET_KB")) * 1024 : 0;
@@ -55,6 +56,7 @@ int rgss_free_memory(mrb_state *mrb, int force) {
     long b = budget();
     if (!force && (b == 0 || memory_used() < b)) return 0;
     long before = memory_used();
+    rgss_bitmap_recent_clear();
     rgss_mark_all(mrb);
     mrb_value n = mrb_funcall(mrb, mrb_top_self(mrb), "__rgss_free_cache", 0);
     if (mrb->exc) { // never let a cleanup problem crash the game
@@ -72,7 +74,7 @@ int rgss_free_memory(mrb_state *mrb, int force) {
 static mrb_value bitmap_in_use(mrb_state *mrb, mrb_value self) {
     Bitmap *b = mrb_data_check_get_ptr(mrb, self, &rgss_bitmap_type);
     if (!b || b->disposed) return mrb_false_value();
-    return mrb_bool_value(b->use_mark == cur_mark || rgss_frame_count() - b->loaded_frame < RECENT_FRAMES);
+    return mrb_bool_value(b->use_mark == cur_mark || rgss_frames_total() - b->used_frame < RECENT_FRAMES);
 }
 
 void rgss_init_memory(mrb_state *mrb) {

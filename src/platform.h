@@ -62,6 +62,10 @@ extern volatile int plat_waiting;
 // screenshot mode): no frame skipping, which depends on real time.
 extern int plat_deterministic;
 
+// Bytes of memory set aside for textures but not in use (the PSP's
+// big-texture region); 0 on desktop.
+long plat_reserved_free(void);
+
 // Prints memory use to the log (for crash reports).
 void plat_report_memory(void);
 // Trace mode (a file rgss_trace.txt in the game folder): every file load and
