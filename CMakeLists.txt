@@ -66,7 +66,6 @@ if(PSP)
   set(MRUBY_TARGET psp)
   add_executable(rgss_psp ${CORE_SOURCES} src/platform_psp.c src/audio_psp.c src/compat.c)
   target_compile_options(rgss_psp PRIVATE -G0)
-  target_compile_definitions(rgss_psp PRIVATE MRB_NAN_BOXING) # matches build_config/psp.rb
   target_include_directories(rgss_psp PRIVATE ${PSPDEV}/psp/include/freetype2)
   target_link_libraries(rgss_psp PRIVATE freetype png z bz2 pspgu pspge pspdisplay pspctrl psppower
     pspmp3 pspaudio psputility)
@@ -92,7 +91,7 @@ endif()
 
 target_compile_options(rgss_psp PRIVATE -Wall -O2)
 # Must match ENGINE_DEFINES in build_config/psp.rb where they affect headers.
-target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING
+target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MRB_UTF8_STRING MRB_USE_FLOAT32
   MRB_METHOD_CACHE_SIZE=${RGSS_CACHE} MRB_IV_CACHE_SIZE=${RGSS_CACHE})
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)

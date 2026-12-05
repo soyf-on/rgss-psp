@@ -48,6 +48,7 @@ __rgss_speedup("class Scene_Map < Scene_Base") do
         $mb_wait -= 1
         if $mb_wait <= 0
           $mb_p0 = Graphics.__perf
+          Graphics.__profile(:reset) if $mb_profile
           $mb_state = :measuring
         end
       when :measuring
@@ -58,6 +59,7 @@ __rgss_speedup("class Scene_Map < Scene_Base") do
           puts sprintf("[mapbench] map %3d %-24s events %3d  script %6.2f ms  draw %5.2f ms",
                  $mb_id, info ? info.name : "?", $game_map.events.size,
                  (p1[1] - $mb_p0[1]) / n, (p1[2] - $mb_p0[2]) / n)
+          Graphics.__profile(:report, "map #{$mb_id}") if $mb_profile
           $mb_state = :next
         end
       end

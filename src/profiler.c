@@ -31,7 +31,7 @@ typedef struct { const struct RProc *proc; mrb_sym mid, file; unsigned char cfun
 static Entry table[SLOTS];
 static mrb_state *prof_mrb;
 unsigned rgss_frames_total(void);
-static int report_lines = 30;
+static int report_lines = 40;
 static unsigned start_frame; // desktop: RGSS_PROFILE=<frame> samples from that frame on
 static unsigned samples, native_samples, frame_samples;
 static mrb_sym sym_update, sym_boot_update, sym_initialize, sym_new; // Graphics.update and its alias
@@ -96,7 +96,10 @@ static void take_sample(void) {
 // A higher-priority thread wakes every ~1 ms and samples the main thread.
 static int sampler_thread(SceSize args, void *argp) {
     for (;;) {
-        sceKernelDelayThread(1000);
+        // ~1 ms, varied so the samples don't lock onto the 60 Hz frame rhythm
+        static unsigned seed = 12345;
+        seed = seed * 1103515245u + 12345u;
+        sceKernelDelayThread(600 + (seed >> 16) % 800);
         if (prof_mrb) take_sample();
     }
     return 0;
@@ -134,6 +137,21 @@ void profiler_start(mrb_state *mrb) {
 }
 
 int profiler_active(void) { return prof_mrb != NULL; }
+
+// Dev scripts (e.g. tools/profbench_dev.rb) take over reporting: counts are
+// cleared and printed on request instead of every 1200 frames.
+static int manual;
+int profiler_manual(void) { return manual; }
+
+void profiler_reset(void) {
+    if (!prof_mrb) return;
+    manual = 1;
+    mrb_state *saved = prof_mrb;
+    prof_mrb = NULL;
+    memset(table, 0, sizeof table);
+    samples = native_samples = frame_samples = 0;
+    prof_mrb = saved;
+}
 
 #ifdef PSP
 // --- Watchdog (PSP) ----------------------------------------------------------

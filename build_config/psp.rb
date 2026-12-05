@@ -31,7 +31,11 @@ end
 # characters, not bytes; games process text character by character).
 # Method/IV cache sizes: RGSS_CACHE (default 4096), for comparing on hardware.
 CACHE = (ENV["RGSS_CACHE"] || "4096").to_i
-ENGINE_DEFINES = %W[MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_SYMBOL_MAX=0 MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=#{CACHE} MRB_IV_CACHE_SIZE=#{CACHE}]
+# MRB_USE_FLOAT32: the PSP's FPU only does single precision (doubles are
+# emulated in software, ~100 cycles an operation), and with word boxing
+# floats then fit in a 4-byte value (no heap objects, half the memory traffic
+# of NaN boxing). Positions etc. need far less precision than float's.
+ENGINE_DEFINES = %W[MRB_USE_FLOAT32 MRB_ARY_LENGTH_MAX=0 MRB_STR_LENGTH_MAX=0 MRB_SYMBOL_MAX=0 MRB_UTF8_STRING MRB_METHOD_CACHE_SIZE=#{CACHE} MRB_IV_CACHE_SIZE=#{CACHE}]
 
 MRuby::Build.new("desktop") do |conf|
   toolchain :gcc
@@ -44,10 +48,7 @@ end
 MRuby::CrossBuild.new("psp") do |conf|
   toolchain :gcc
   conf.defines.concat ENGINE_DEFINES
-  # NaN boxing: 8-byte values with Floats stored inline (full double
-  # precision). The 32-bit default (word boxing) puts every Float on the heap,
-  # and RGSS scripts compute with floats every frame. Must match CMakeLists.txt.
-  conf.defines << "MRB_NAN_BOXING"
+  # (word boxing, the 32-bit default: 4-byte values, floats inline with MRB_USE_FLOAT32)
 
   pspdev = ENV["PSPDEV"] || File.expand_path("~/pspdev")
   bin = "#{pspdev}/bin"

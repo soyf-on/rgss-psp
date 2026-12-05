@@ -57,7 +57,7 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
 static void maybe_profile_report(mrb_state *mrb) {
 #ifdef PSP
     static int n;
-    if (profiler_active() && ++n % 1200 == 0) profiler_report(mrb, 1);
+    if (profiler_active() && !profiler_manual() && ++n % 1200 == 0) profiler_report(mrb, 1);
 #else
     (void)mrb;
 #endif
@@ -244,6 +244,20 @@ static mrb_value gfx_message_position(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// Graphics.__profile(:reset) / Graphics.__profile(:report, "label"): manual
+// profiler reports for dev scripts (profiler.c).
+static mrb_value gfx_profile(mrb_state *mrb, mrb_value self) {
+    mrb_sym what;
+    char *label = "";
+    mrb_get_args(mrb, "n|z", &what, &label);
+    if (what == mrb_intern_lit(mrb, "reset")) profiler_reset();
+    else {
+        printf("[profile] ---- %s\n", label);
+        profiler_report(mrb, 1);
+    }
+    return mrb_nil_value();
+}
+
 // Graphics.__popup_mode = bool: small windows/sprites shown bigger (drawable.c).
 static mrb_value gfx_popup_mode(mrb_state *mrb, mrb_value self) {
     mrb_value v;
@@ -263,6 +277,8 @@ static mrb_value gfx_camera(mrb_state *mrb, mrb_value self) {
 static mrb_value gfx_frame_reset(mrb_state *mrb, mrb_value self) { return mrb_nil_value(); }
 
 // Graphics.__perf -> [frames, script ms, draw ms] since start (dev tools).
+static mrb_value gfx_method_gen(mrb_state *mrb, mrb_value self) { return mrb_int_value(mrb, (mrb_int)mrb_method_gen); }
+
 static mrb_value gfx_perf(mrb_state *mrb, mrb_value self) {
     mrb_value v[3] = { mrb_fixnum_value((mrb_int)frames_total), mrb_float_value(mrb, tot_script / 1000.0),
                        mrb_float_value(mrb, tot_draw / 1000.0) };
@@ -331,10 +347,12 @@ void rgss_init_graphics(mrb_state *mrb) {
     mrb_define_module_function(mrb, m, "__camera", gfx_camera, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, m, "__message_position", gfx_message_position, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "__popup_mode=", gfx_popup_mode, MRB_ARGS_REQ(1));
+    mrb_define_module_function(mrb, m, "__profile", gfx_profile, MRB_ARGS_ARG(1, 1));
     mrb_define_module_function(mrb, m, "__trace", gfx_trace, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_reset", gfx_frame_reset, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count", gfx_get_frame_count, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "__perf", gfx_perf, MRB_ARGS_NONE());
+    mrb_define_module_function(mrb, m, "__method_gen", gfx_method_gen, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_count=", gfx_set_frame_count, MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "frame_rate", gfx_get_frame_rate, MRB_ARGS_NONE());
     mrb_define_module_function(mrb, m, "frame_rate=", gfx_set_frame_rate, MRB_ARGS_REQ(1));

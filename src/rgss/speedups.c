@@ -155,14 +155,15 @@ static mrb_bool is_original(mrb_state *mrb, mrb_value obj, int slot) {
 
 // --- Numbers with Ruby's Integer/Float rules -------------------------------
 
-typedef struct { mrb_bool is_int; mrb_int i; double f; } Num;
+// (mrb_float: the same precision as Ruby's Floats, so results match exactly)
+typedef struct { mrb_bool is_int; mrb_int i; mrb_float f; } Num;
 
 static mrb_bool to_num(mrb_value v, Num *n) {
-    if (mrb_integer_p(v)) { n->is_int = TRUE; n->i = mrb_integer(v); n->f = (double)n->i; return TRUE; }
+    if (mrb_integer_p(v)) { n->is_int = TRUE; n->i = mrb_integer(v); n->f = (mrb_float)n->i; return TRUE; }
     if (mrb_float_p(v)) { n->is_int = FALSE; n->i = 0; n->f = mrb_float(v); return TRUE; }
     return FALSE;
 }
-static Num num_int(mrb_int i) { Num n = { TRUE, i, (double)i }; return n; }
+static Num num_int(mrb_int i) { Num n = { TRUE, i, (mrb_float)i }; return n; }
 static Num num_add(Num a, Num b) {
     if (a.is_int && b.is_int) return num_int(a.i + b.i);
     Num n = { FALSE, 0, a.f + b.f }; return n;
