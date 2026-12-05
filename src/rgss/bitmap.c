@@ -372,6 +372,110 @@ static int load_png(const char *path, Bitmap *b, int allow16) {
     return 0;
 }
 
+// --- Pre-decoded images (.rgi, made by tools/imgpack.c) -------------------------
+// The pixels exactly as load_png would produce them, LZ4 compressed: loading
+// is a read and a fast decompress instead of PNG decoding (slow on the PSP).
+
+// LZ4 block decompression (bounds-checked). Returns bytes written or -1.
+static long lz4_decode(const unsigned char *src, long srclen, unsigned char *dst, long dstcap) {
+    const unsigned char *ip = src, *iend = src + srclen;
+    unsigned char *op = dst, *oend = dst + dstcap;
+    while (ip < iend) {
+        unsigned token = *ip++;
+        long lit = token >> 4;
+        if (lit == 15) {
+            unsigned c;
+            do { if (ip >= iend) return -1; c = *ip++; lit += c; } while (c == 255);
+        }
+        if (lit > iend - ip || lit > oend - op) return -1;
+        memcpy(op, ip, (size_t)lit);
+        op += lit;
+        ip += lit;
+        if (ip >= iend) break; // the last sequence has only literals
+        if (iend - ip < 2) return -1;
+        long off = ip[0] | ip[1] << 8;
+        ip += 2;
+        if (off == 0 || off > op - dst) return -1;
+        long ml = token & 15;
+        if (ml == 15) {
+            unsigned c;
+            do { if (ip >= iend) return -1; c = *ip++; ml += c; } while (c == 255);
+        }
+        ml += 4;
+        if (ml > oend - op) return -1;
+        const unsigned char *m = op - off;
+        if (off >= ml) {
+            memcpy(op, m, (size_t)ml);
+            op += ml;
+        } else {
+            while (ml--) *op++ = *m++; // overlapping (repeating) copy
+        }
+    }
+    return op - dst;
+}
+
+static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
+static unsigned long rd32(const unsigned char *p) { return rd16(p) | (unsigned long)rd16(p + 2) << 16; }
+
+// Loads <name>.rgi next to the PNG if there is one. 0 ok, 1 none/unusable, 2 out of memory.
+static int load_rgi(const char *png_path, Bitmap *b) {
+#ifndef PSP
+    if (getenv("RGSS_NO_RGI")) return 1; // desktop testing: PNGs only
+#endif
+    char path[520];
+    size_t n = strlen(png_path);
+    if (n < 4 || n + 1 > sizeof path) return 1;
+    snprintf(path, sizeof path, "%.*s.rgi", (int)(n - 4), png_path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    unsigned char h[20];
+    int result = 1;
+    unsigned char *comp = NULL;
+    PlatTexture *tex = NULL;
+    if (fread(h, 1, 20, f) == 20 && !memcmp(h, "RGI1", 4)) {
+        int w = (int)rd16(h + 4), ht = (int)rd16(h + 6), bpp = h[8];
+        unsigned stride = rd16(h + 10);
+        unsigned long raw_size = rd32(h + 12), clen = rd32(h + 16);
+        if (w > 0 && ht > 0 && (bpp == 2 || bpp == 4) && raw_size == (unsigned long)stride * ht * bpp) {
+            tex = bpp == 2 ? plat_tex_create16(w, ht) : plat_tex_create(w, ht);
+            comp = malloc(clen ? clen : 1);
+            if (!tex || !comp) {
+                result = 2;
+            } else if (fread(comp, 1, clen, f) == clen) {
+                int tstride;
+                unsigned char *dst = bpp == 2 ? (unsigned char *)plat_tex_pixels16(tex, &tstride)
+                                              : (unsigned char *)plat_tex_pixels(tex, &tstride);
+                if ((unsigned)tstride == stride) { // straight into the texture
+                    if (lz4_decode(comp, (long)clen, dst, (long)raw_size) == (long)raw_size) result = 0;
+                } else { // (another row layout: through a temporary buffer)
+                    unsigned char *tmp = malloc(raw_size);
+                    if (!tmp) result = 2;
+                    else {
+                        if (lz4_decode(comp, (long)clen, tmp, (long)raw_size) == (long)raw_size) {
+                            for (int y = 0; y < ht; y++)
+                                memcpy(dst + (size_t)y * tstride * bpp, tmp + (size_t)y * stride * bpp, (size_t)w * bpp);
+                            result = 0;
+                        }
+                        free(tmp);
+                    }
+                }
+            }
+            if (result == 0) {
+                b->tex = tex;
+                b->width = w;
+                b->height = ht;
+                cover_all(b);
+                plat_tex_dirty(tex);
+                tex = NULL;
+            }
+        }
+    }
+    if (tex) plat_tex_destroy(tex);
+    free(comp);
+    fclose(f);
+    return result;
+}
+
 // Other formats (JPEG, BMP: rare in RPG Maker games) via stb_image.
 static int load_other(const char *path, Bitmap *b) {
     size_t len;
@@ -412,7 +516,19 @@ static const char *find_image(const char *path, char *buf, size_t n) {
     return NULL;
 }
 
+// Time spent loading images (dev stats: Graphics.__load_stats).
+unsigned long rgss_image_load_us, rgss_image_loads, rgss_image_load_bytes;
+
+static void load_image_timed(mrb_state *mrb, Bitmap *b, const char *path);
 static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
+    unsigned long t = plat_time_us();
+    load_image_timed(mrb, b, path);
+    rgss_image_load_us += plat_time_us() - t;
+    rgss_image_loads++;
+    if (b->tex) rgss_image_load_bytes += (unsigned long)b->tw * b->th * (plat_tex_is16(b->tex) ? 2 : 4);
+}
+
+static void load_image_timed(mrb_state *mrb, Bitmap *b, const char *path) {
     char real[512];
     if (!find_image(path, real, sizeof real)) {
         printf("[file] image not found: %s\n", path);
@@ -429,7 +545,17 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
                   !strstr(lower, "battlebacks");
     plat_trace_line("load image %s", real);
     if (recent_take(b, real)) return; // decoded already
-    int r = load_png(real, b, allow16);
+    int r = load_rgi(real, b);
+    if (r == 2) { // out of memory: free unused cached images and try once more
+        rgss_free_memory(mrb, 1);
+        r = load_rgi(real, b);
+    }
+    if (r == 0) {
+        b->file = strdup(real);
+        b->modified = 0;
+        return;
+    }
+    r = load_png(real, b, allow16);
     if (r == 1) {
         printf("[file] libpng couldn't read %s: %s\n", real, png_err_msg);
         r = load_other(real, b);
