@@ -62,6 +62,15 @@ static void enter_game_dir(int argc, char **argv) {
 #endif
 }
 
+#ifdef RGSS_PGO_GEN
+extern void __gcov_dump(void);
+mrb_value pgo_dump(mrb_state *mrb, mrb_value self) {
+    __gcov_dump();
+    printf("[pgo] profile written\n");
+    return mrb_nil_value();
+}
+#endif
+
 int main(int argc, char **argv) {
     enter_game_dir(argc, argv);
     if (plat_init() != 0) return 1;
@@ -85,6 +94,13 @@ int main(int argc, char **argv) {
     if (!dev && run) fprintf(stderr, "can't open %s\n", run);
     if (dev && !run) run = "rgss_dev.rb";
 
+#ifdef RGSS_PGO_GEN
+    // profile-collecting build: Kernel#__rgss_pgo_dump writes the profile
+    {
+        extern mrb_value pgo_dump(mrb_state *, mrb_value);
+        mrb_define_method(mrb, mrb->kernel_module, "__rgss_pgo_dump", pgo_dump, MRB_ARGS_NONE());
+    }
+#endif
     profiler_start(mrb);
     watchdog_start(mrb);
     mrb_load_irep(mrb, setup_rb);

@@ -816,6 +816,26 @@ static mrb_value events_starting(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// __rgss_alloc_counts -> array of objects allocated so far, by type (dev)
+extern uint32_t mrb_alloc_count[32];
+static mrb_value alloc_counts(mrb_state *mrb, mrb_value self) {
+    mrb_value a = mrb_ary_new_capa(mrb, 32);
+    for (int i = 0; i < 32; i++) mrb_ary_push(mrb, a, mrb_int_value(mrb, (mrb_int)mrb_alloc_count[i]));
+    return a;
+}
+
+// __rgss_shape_info(obj) -> [shape address, ivar count] (dev diagnostics)
+static mrb_value shape_info(mrb_state *mrb, mrb_value self) {
+    mrb_value obj;
+    mrb_get_args(mrb, "o", &obj);
+    if (mrb_type(obj) != MRB_TT_OBJECT) return mrb_nil_value();
+    struct RObject *o = mrb_obj_ptr(obj);
+    if (!MRB_OBJ_SHAPED_P(o) || !o->iv) return mrb_nil_value();
+    mrb_shaped_iv *siv = (mrb_shaped_iv *)o->iv;
+    mrb_value v[2] = { mrb_int_value(mrb, (mrb_int)(uintptr_t)siv->shape), mrb_int_value(mrb, siv->shape->count) };
+    return mrb_ary_new_from_values(mrb, 2, v);
+}
+
 // __rgss_original?(obj, "slot"): obj's method for that slot is the recorded one.
 static mrb_value original_p(mrb_state *mrb, mrb_value self) {
     mrb_value obj;
@@ -915,6 +935,8 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
     mrb_define_method(mrb, k, "__rgss_install_native", install_native, MRB_ARGS_ARG(2, 1));
     mrb_define_method(mrb, k, "__rgss_original?", original_p, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, k, "__rgss_shape_info", shape_info, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, k, "__rgss_alloc_counts", alloc_counts, MRB_ARGS_NONE());
     mrb_define_method(mrb, k, "__rgss_events_at", events_at, MRB_ARGS_REQ(4));
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
 }

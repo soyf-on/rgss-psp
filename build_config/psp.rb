@@ -56,6 +56,8 @@ MRuby::CrossBuild.new("psp") do |conf|
   conf.cc do |cc|
     cc.command = "#{bin}/psp-gcc"
     cc.flags << ["-O2", "-G0", "-D_PSP_FW_VERSION=600"]
+    # extra flags for experiments (tools/build_variant.sh): -Os, profile-guided builds
+    cc.flags << ENV["RGSS_EXTRA_CFLAGS"].split if ENV["RGSS_EXTRA_CFLAGS"]
     cc.include_paths << ["#{pspdev}/psp/include", "#{pspdev}/psp/sdk/include"]
     cc.compile_options = %(%{flags} -o "%{outfile}" -c "%{infile}")
   end

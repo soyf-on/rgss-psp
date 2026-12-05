@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 set(RGSS_CACHE 4096 CACHE STRING "mruby method/IV cache size (must match build_config/psp.rb RGSS_CACHE)")
 set(RGSS_TITLE "RGSS PSP" CACHE STRING "PSP menu title")
+set(RGSS_EXTRA_CFLAGS "" CACHE STRING "extra compiler flags (experiments, see tools/build_variant.sh)")
+set(RGSS_EXTRA_LDFLAGS "" CACHE STRING "extra linker flags")
 project(rgss_psp C)
 
 set(CMAKE_C_STANDARD 11)
@@ -95,6 +97,10 @@ target_compile_definitions(rgss_psp PRIVATE HAVE_MRUBY_REGEXP_GEM MRB_USE_SET MR
   MRB_METHOD_CACHE_SIZE=${RGSS_CACHE} MRB_IV_CACHE_SIZE=${RGSS_CACHE})
 target_include_directories(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/include)
 target_link_libraries(rgss_psp PRIVATE ${MRUBY_BUILD}/${MRUBY_TARGET}/lib/libmruby.a m)
+separate_arguments(RGSS_EXTRA_CFLAGS_LIST UNIX_COMMAND "${RGSS_EXTRA_CFLAGS}")
+separate_arguments(RGSS_EXTRA_LDFLAGS_LIST UNIX_COMMAND "${RGSS_EXTRA_LDFLAGS}")
+target_compile_options(rgss_psp PRIVATE ${RGSS_EXTRA_CFLAGS_LIST})
+target_link_options(rgss_psp PRIVATE ${RGSS_EXTRA_LDFLAGS_LIST})
 
 # Test assets go next to the executable / EBOOT (the game folder). Runs on
 # every build so changed assets are picked up even without a relink.
