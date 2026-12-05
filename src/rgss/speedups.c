@@ -54,6 +54,33 @@ static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, I
 }
 #define IVGET(mrb, obj, sym) ({ static IvSite site_; ivget_site(mrb, obj, sym, &site_); })
 
+// obj.@sym = v, the same way (falls back to mrb_iv_set for new variables,
+// frozen objects and anything unusual, which raise or reshape as usual).
+static inline void ivset_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, mrb_value v, IvSite *site) {
+    if (mrb_type(obj) == MRB_TT_OBJECT) {
+        struct RObject *o = mrb_obj_ptr(obj);
+        if (MRB_OBJ_SHAPED_P(o) && o->iv && !mrb_frozen_p(o)) {
+            mrb_shaped_iv *siv = (mrb_shaped_iv *)o->iv;
+            int idx;
+            if (site->shape == siv->shape && site->sym == sym) {
+                idx = site->idx;
+            } else {
+                idx = mrb_shape_lookup(mrb, siv->shape, sym);
+                site->shape = siv->shape;
+                site->sym = sym;
+                site->idx = idx;
+            }
+            if (idx >= 0) {
+                siv->values[idx] = v;
+                mrb_field_write_barrier_value(mrb, (struct RBasic *)o, v);
+                return;
+            }
+        }
+    }
+    mrb_iv_set(mrb, obj, sym, v);
+}
+#define IVSET(mrb, obj, sym, v) do { static IvSite site_; ivset_site(mrb, obj, sym, v, &site_); } while (0)
+
 // --- Recorded original methods -------------------------------------------
 
 enum {
@@ -75,6 +102,8 @@ enum {
     O_GCB_UPDATE_ANIM, O_GCB_ANIME_COUNT, O_MOVING, O_JUMPING, O_RMS, O_RMS_8DIR, O_DASH,
     O_GCB_UPDATE_STOP, O_GC_UPDATE_STOP, O_GE_UPDATE_STOP, O_VAR_GET,
     O_ALIVE_MEMBERS,
+    // for the enemy-symbol script (Game_CharacterBase, Game_Map, Game_Interpreter, Game_Event, Game_Player)
+    O_DIST_X, O_DIST_Y, A_X, A_Y, O_GM_INTERP, O_RUNNING, O_SCT, O_REACT_DIST, O_STEALTH,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -93,6 +122,8 @@ static const char *const slot_names[O_COUNT] = {
     "update_animation_c", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed_8dir", "dash?",
     "gcb_update_stop", "gc_update_stop", "ge_update_stop", "variables_get",
     "alive_members",
+    "distance_x_from", "distance_y_from", "x", "y", "interpreter", "running?", "stop_count_threshold",
+    "reaction_distance", "stealth?",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
@@ -302,9 +333,7 @@ static mrb_value screen_y(mrb_state *mrb, mrb_value self) {
 //   ax = $game_map.adjust_x(@real_x) - Graphics.width / 2 / 32
 //   ay = $game_map.adjust_y(@real_y) - Graphics.height / 2 / 32
 //   ax >= -dx && ax <= dx && ay >= -dy && ay <= dy
-static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
-    mrb_value dxv = mrb_fixnum_value(12), dyv = mrb_fixnum_value(8);
-    mrb_int argc = mrb_get_args(mrb, "|oo", &dxv, &dyv);
+static mrb_bool near_fast(mrb_state *mrb, mrb_value self, mrb_value dxv, mrb_value dyv, mrb_bool *out) {
     mrb_value gm = mrb_gv_get(mrb, sym_game_map);
     Num rx, ry, ax, ay;
     mrb_int gw, gh;
@@ -315,11 +344,18 @@ static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
         ay = num_sub(ay, num_int(int_div(int_div(gh, 2), 32)));
         Num dx = num_int(mrb_integer(dxv)), dy = num_int(mrb_integer(dyv));
         Num ndx = num_int(-dx.i), ndy = num_int(-dy.i);
-        mrb_value args[2] = { dxv, dyv };
-        return checked(mrb, self, mrb_bool_value(num_le(ndx, ax) && num_le(ax, dx) && num_le(ndy, ay) && num_le(ay, dy)),
-                       TRUE, sym_ruby_near_the_screen, argc, args);
+        *out = num_le(ndx, ax) && num_le(ax, dx) && num_le(ndy, ay) && num_le(ay, dy);
+        return TRUE;
     }
+    return FALSE;
+}
+
+static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
+    mrb_value dxv = mrb_fixnum_value(12), dyv = mrb_fixnum_value(8);
+    mrb_int argc = mrb_get_args(mrb, "|oo", &dxv, &dyv);
     mrb_value args[2] = { dxv, dyv };
+    mrb_bool r;
+    if (near_fast(mrb, self, dxv, dyv, &r)) return checked(mrb, self, mrb_bool_value(r), TRUE, sym_ruby_near_the_screen, argc, args);
     return mrb_funcall_argv(mrb, self, sym_ruby_near_the_screen, argc, args);
 }
 
@@ -761,6 +797,308 @@ static mrb_value gcb_update(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+
+// --- The enemy-symbol script (シンボルエンカウント) --------------------------
+// Each map has up to ~100 enemy symbols that check every frame how far the
+// player is (several times), whether to chase, how see-through to be, and
+// whether to move. These are those methods, natively. A method that calls
+// another goes through it natively only while that one is still ours (is_native),
+// else calls it; values that aren't plain Integers use the Ruby code.
+
+static mrb_sym sym_game_player, sym_symbol_encount, sym_wait_count, sym_forming, sym_rdist, sym_rdist_dash,
+    sym_visibility_distance, sym_origin_opacity, sym_opacity_iv, sym_erased, sym_stealth_count, sym_fiber,
+    sym_interpreter_iv, sym_move_frequency, sym_move_type, sym_uninhibited, sym_dash_m, sym_start_forming,
+    sym_end_forming, sym_reaction_movement, sym_nonreaction_movement, sym_move_type_random,
+    sym_move_type_toward_player, sym_move_type_custom, sym_update_with_symbol, sym_near_m, sym_dfp_m,
+    sym_reaction_m, sym_active_m, sym_usr_m, sym_usm_m, sym_self_movable_m, sym_cao_usm_m, sym_le, sym_gt,
+    sym_next, sym_ruby_dfp, sym_ruby_reaction, sym_ruby_active, sym_ruby_usr, sym_ruby_uso, sym_ruby_usm,
+    sym_ruby_sym_usm, sym_ruby_self_movable, sym_ruby_sym_update;
+
+static mrb_value dfp_m(mrb_state *mrb, mrb_value self);
+static mrb_value reaction_m(mrb_state *mrb, mrb_value self);
+static mrb_value active_m(mrb_state *mrb, mrb_value self);
+static mrb_value usr_m(mrb_state *mrb, mrb_value self);
+static mrb_value sym_usm_m_(mrb_state *mrb, mrb_value self);
+static mrb_value self_movable_m(mrb_state *mrb, mrb_value self);
+
+// distance_x_from(x) / distance_y_from(y) (Game_CharacterBase), for Integers:
+//   result = @x - x
+//   if $game_map.loop_horizontal? && result.abs > $game_map.width / 2
+//     result += result < 0 ? $game_map.width : -$game_map.width
+static mrb_bool dist_axis(mrb_state *mrb, mrb_value self, mrb_value gm, mrb_int other, int vertical, mrb_int *out) {
+    if (!is_original(mrb, self, vertical ? O_DIST_Y : O_DIST_X) || !is_original(mrb, gm, vertical ? O_LOOP_V : O_LOOP_H))
+        return FALSE;
+    mrb_value mine = IVGET(mrb, self, vertical ? sym_y : sym_x), map = IVGET(mrb, gm, sym_map);
+    if (!mrb_integer_p(mine) || !is_original(mrb, map, O_MAP_SCROLL)) return FALSE;
+    mrb_value st = IVGET(mrb, map, sym_scroll_type);
+    if (!mrb_integer_p(st)) return FALSE;
+    mrb_int t = mrb_integer(st), r = mrb_integer(mine) - other;
+    if (vertical ? (t == 1 || t == 3) : (t == 2 || t == 3)) {
+        mrb_value mw = IVGET(mrb, map, vertical ? sym_height : sym_width);
+        if (!is_original(mrb, gm, vertical ? O_GM_H : O_GM_W) || !is_original(mrb, map, vertical ? O_MAP_H : O_MAP_W) ||
+            !mrb_integer_p(mw))
+            return FALSE;
+        mrb_int w = mrb_integer(mw);
+        if ((r < 0 ? -r : r) > int_div(w, 2)) r += r < 0 ? w : -w;
+    }
+    *out = r;
+    return TRUE;
+}
+
+// distance_from_player:
+//   distance_x_from($game_player.x).abs + distance_y_from($game_player.y).abs
+static mrb_bool dfp_fast(mrb_state *mrb, mrb_value self, mrb_int *out) {
+    mrb_value pl = mrb_gv_get(mrb, sym_game_player), gm = mrb_gv_get(mrb, sym_game_map);
+    if (!is_original(mrb, pl, A_X) || !is_original(mrb, pl, A_Y)) return FALSE;
+    mrb_value px = IVGET(mrb, pl, sym_x), py = IVGET(mrb, pl, sym_y);
+    mrb_int dx, dy;
+    if (!mrb_integer_p(px) || !mrb_integer_p(py) || !dist_axis(mrb, self, gm, mrb_integer(px), 0, &dx) ||
+        !dist_axis(mrb, self, gm, mrb_integer(py), 1, &dy))
+        return FALSE;
+    *out = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    return TRUE;
+}
+static mrb_value dfp_m(mrb_state *mrb, mrb_value self) {
+    mrb_int d;
+    if (dfp_fast(mrb, self, &d)) return checked(mrb, self, mrb_int_value(mrb, d), TRUE, sym_ruby_dfp, 0, NULL);
+    return mrb_funcall_argv(mrb, self, sym_ruby_dfp, 0, NULL);
+}
+static mrb_value call_dfp(mrb_state *mrb, mrb_value self) {
+    mrb_int d;
+    if (is_native(mrb, self, sym_dfp_m, dfp_m) && dfp_fast(mrb, self, &d)) return mrb_int_value(mrb, d);
+    return mrb_funcall_argv(mrb, self, sym_dfp_m, 0, NULL);
+}
+
+// a <= b / a > b with Ruby's rules (the method when not both numbers)
+static mrb_bool rb_le(mrb_state *mrb, mrb_value a, mrb_value b) {
+    Num x, y;
+    if (to_num(a, &x) && to_num(b, &y)) return num_le(x, y);
+    return mrb_test(mrb_funcall_argv(mrb, a, sym_le, 1, &b));
+}
+static mrb_bool rb_gt(mrb_state *mrb, mrb_value a, mrb_value b) {
+    Num x, y;
+    if (to_num(a, &x) && to_num(b, &y)) return num_lt(y, x);
+    return mrb_test(mrb_funcall_argv(mrb, a, sym_gt, 1, &b));
+}
+
+// reaction_distance:
+//   if @forming then @reaction_distance_with_dash.next
+//   elsif $game_player.dash? && $game_player.moving? then @reaction_distance_with_dash
+//   else @reaction_distance end
+static mrb_value call_reaction_distance(mrb_state *mrb, mrb_value self) {
+    if (!is_original(mrb, self, O_REACT_DIST)) return mrb_funcall_argv(mrb, self, orig_mid[O_REACT_DIST], 0, NULL);
+    if (mrb_test(IVGET(mrb, self, sym_forming))) {
+        mrb_value v = IVGET(mrb, self, sym_rdist_dash);
+        if (mrb_integer_p(v)) return mrb_int_value(mrb, mrb_integer(v) + 1);
+        return mrb_funcall_argv(mrb, v, sym_next, 0, NULL);
+    }
+    mrb_value pl = mrb_gv_get(mrb, sym_game_player);
+    if (mrb_test(mrb_funcall_argv(mrb, pl, sym_dash_m, 0, NULL)) && char_moving(mrb, pl))
+        return IVGET(mrb, self, sym_rdist_dash);
+    return IVGET(mrb, self, sym_rdist);
+}
+
+// reaction?: distance_from_player <= reaction_distance
+static mrb_bool reaction_fast(mrb_state *mrb, mrb_value self) {
+    mrb_value d = call_dfp(mrb, self);
+    return rb_le(mrb, d, call_reaction_distance(mrb, self));
+}
+static mrb_value reaction_m(mrb_state *mrb, mrb_value self) {
+    return checked(mrb, self, mrb_bool_value(reaction_fast(mrb, self)), TRUE, sym_ruby_reaction, 0, NULL);
+}
+static mrb_value call_reaction(mrb_state *mrb, mrb_value self) {
+    if (is_native(mrb, self, sym_reaction_m, reaction_m)) return mrb_bool_value(reaction_fast(mrb, self));
+    return mrb_funcall_argv(mrb, self, sym_reaction_m, 0, NULL);
+}
+
+// active_symbol_encount?:
+//   if $game_map.interpreter.running? then false
+//   elsif @erased || $game_player.stealth? then @forming = false; false
+//   else true end
+static mrb_bool active_fast(mrb_state *mrb, mrb_value self) {
+    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value in = is_original(mrb, gm, O_GM_INTERP) ? IVGET(mrb, gm, sym_interpreter_iv)
+                                                     : mrb_funcall_argv(mrb, gm, orig_mid[O_GM_INTERP], 0, NULL);
+    mrb_bool running = is_original(mrb, in, O_RUNNING) ? !mrb_nil_p(IVGET(mrb, in, sym_fiber))
+                                                       : mrb_test(mrb_funcall_argv(mrb, in, orig_mid[O_RUNNING], 0, NULL));
+    if (running) return FALSE;
+    mrb_bool off = mrb_test(IVGET(mrb, self, sym_erased));
+    if (!off) {
+        mrb_value pl = mrb_gv_get(mrb, sym_game_player), sc;
+        if (is_original(mrb, pl, O_STEALTH) && mrb_integer_p(sc = IVGET(mrb, pl, sym_stealth_count)))
+            off = mrb_integer(sc) != 0;
+        else
+            off = mrb_test(mrb_funcall_argv(mrb, pl, orig_mid[O_STEALTH], 0, NULL));
+    }
+    if (off) {
+        IVSET(mrb, self, sym_forming, mrb_false_value());
+        return FALSE;
+    }
+    return TRUE;
+}
+static mrb_value active_m(mrb_state *mrb, mrb_value self) {
+    return mrb_bool_value(active_fast(mrb, self)); // (not checked: it has a side effect)
+}
+static mrb_bool call_active(mrb_state *mrb, mrb_value self) {
+    if (is_native(mrb, self, sym_active_m, active_m)) return active_fast(mrb, self);
+    return mrb_test(mrb_funcall_argv(mrb, self, sym_active_m, 0, NULL));
+}
+
+// update_symbol_reaction:
+//   if active_symbol_encount?
+//     if !@forming && reaction? then start_forming
+//     elsif @forming && !reaction? then end_forming end
+//     @forming = reaction?
+//   end
+static void usr_fast(mrb_state *mrb, mrb_value self) {
+    if (!call_active(mrb, self)) return;
+    if (!mrb_test(IVGET(mrb, self, sym_forming))) {
+        if (mrb_test(call_reaction(mrb, self))) mrb_funcall_argv(mrb, self, sym_start_forming, 0, NULL);
+    } else if (!mrb_test(call_reaction(mrb, self))) {
+        mrb_funcall_argv(mrb, self, sym_end_forming, 0, NULL);
+    }
+    IVSET(mrb, self, sym_forming, call_reaction(mrb, self));
+}
+static mrb_value usr_m(mrb_state *mrb, mrb_value self) {
+    usr_fast(mrb, self);
+    return mrb_nil_value(); // (the Ruby method's value isn't used by the script)
+}
+
+// Game_Event#update (the script's):
+//   update_symbol_reaction if @symbol_encount && @wait_count <= 0 && !@move_route_forcing
+//   _update_with_symbol
+static mrb_value sym_update_m(mrb_state *mrb, mrb_value self) {
+    if (mrb_test(IVGET(mrb, self, sym_symbol_encount)) &&
+        rb_le(mrb, IVGET(mrb, self, sym_wait_count), mrb_fixnum_value(0)) &&
+        !mrb_test(IVGET(mrb, self, sym_move_route_forcing))) {
+        if (is_native(mrb, self, sym_usr_m, usr_m)) usr_fast(mrb, self);
+        else mrb_funcall_argv(mrb, self, sym_usr_m, 0, NULL);
+    }
+    return mrb_funcall_argv(mrb, self, sym_update_with_symbol, 0, NULL);
+}
+
+// update_symbol_opacity (Game_Event's):
+//   if @visibility_distance.zero? then @opacity = @origin_opacity
+//   else @opacity = @origin_opacity - 50 * (distance_from_player - @visibility_distance) end
+static mrb_value uso_m(mrb_state *mrb, mrb_value self) {
+    mrb_value vd = IVGET(mrb, self, sym_visibility_distance);
+    if (mrb_integer_p(vd)) {
+        if (mrb_integer(vd) == 0) {
+            mrb_value o = IVGET(mrb, self, sym_origin_opacity);
+            IVSET(mrb, self, sym_opacity_iv, o);
+            return o;
+        }
+        mrb_value oo = IVGET(mrb, self, sym_origin_opacity);
+        if (mrb_integer_p(oo)) {
+            mrb_value d = call_dfp(mrb, self);
+            if (mrb_integer_p(d)) {
+                mrb_value o = mrb_int_value(mrb, mrb_integer(oo) - 50 * (mrb_integer(d) - mrb_integer(vd)));
+                IVSET(mrb, self, sym_opacity_iv, o);
+                return o;
+            }
+        }
+    }
+    return mrb_funcall_argv(mrb, self, sym_ruby_uso, 0, NULL);
+}
+
+// near_the_screen? (no arguments)
+static mrb_bool call_near(mrb_state *mrb, mrb_value self) {
+    mrb_bool r;
+    if (is_native(mrb, self, sym_near_m, near_the_screen) &&
+        near_fast(mrb, self, mrb_fixnum_value(12), mrb_fixnum_value(8), &r))
+        return r;
+    return mrb_test(mrb_funcall_argv(mrb, self, sym_near_m, 0, NULL));
+}
+
+// @stop_count > stop_count_threshold   (30 * (5 - @move_frequency))
+static mrb_bool stop_due(mrb_state *mrb, mrb_value self) {
+    mrb_value sc = IVGET(mrb, self, sym_stop_count), thr, mf;
+    if (is_original(mrb, self, O_SCT) && mrb_integer_p(mf = IVGET(mrb, self, sym_move_frequency)))
+        thr = mrb_int_value(mrb, 30 * (5 - mrb_integer(mf)));
+    else
+        thr = mrb_funcall_argv(mrb, self, orig_mid[O_SCT], 0, NULL);
+    return rb_gt(mrb, sc, thr);
+}
+
+// update_symbol_movement:
+//   if near_the_screen? && @stop_count > stop_count_threshold
+//     if active_symbol_encount? then @forming ? reaction_movement : nonreaction_movement
+//     else nonreaction_movement end
+//   end
+static void sym_usm_fast(mrb_state *mrb, mrb_value self) {
+    if (!call_near(mrb, self) || !stop_due(mrb, self)) return;
+    if (call_active(mrb, self) && mrb_test(IVGET(mrb, self, sym_forming)))
+        mrb_funcall_argv(mrb, self, sym_reaction_movement, 0, NULL);
+    else
+        mrb_funcall_argv(mrb, self, sym_nonreaction_movement, 0, NULL);
+}
+static mrb_value sym_usm_m_(mrb_state *mrb, mrb_value self) {
+    sym_usm_fast(mrb, self);
+    return mrb_nil_value();
+}
+
+// self_movable? (the off-screen movement script's):
+//   return false unless @uninhibited_movement || near_the_screen?
+//   return false unless @stop_count > stop_count_threshold
+//   return true
+static mrb_bool self_movable_fast(mrb_state *mrb, mrb_value self) {
+    if (!mrb_test(IVGET(mrb, self, sym_uninhibited)) && !call_near(mrb, self)) return FALSE;
+    return stop_due(mrb, self);
+}
+static mrb_value self_movable_m(mrb_state *mrb, mrb_value self) {
+    return checked(mrb, self, mrb_bool_value(self_movable_fast(mrb, self)), TRUE, sym_ruby_self_movable, 0, NULL);
+}
+
+// update_self_movement (the off-screen movement script's):
+//   if self_movable?
+//     case @move_type when 1 then move_type_random when 2 then move_type_toward_player
+//                     when 3 then move_type_custom end
+//   end
+static void cao_usm_fast(mrb_state *mrb, mrb_value self) {
+    mrb_bool movable = is_native(mrb, self, sym_self_movable_m, self_movable_m)
+                           ? self_movable_fast(mrb, self)
+                           : mrb_test(mrb_funcall_argv(mrb, self, sym_self_movable_m, 0, NULL));
+    if (!movable) return;
+    mrb_value mt = IVGET(mrb, self, sym_move_type);
+    Num n;
+    mrb_int k = 0;
+    if (to_num(mt, &n)) k = n.is_int ? n.i : (n.f == 1 ? 1 : n.f == 2 ? 2 : n.f == 3 ? 3 : 0);
+    else if (!mrb_nil_p(mt)) { // (something unusual: let `case` decide)
+        mrb_value one = mrb_fixnum_value(1), two = mrb_fixnum_value(2), three = mrb_fixnum_value(3);
+        mrb_sym eqq = mrb_intern_lit(mrb, "===");
+        k = mrb_test(mrb_funcall_argv(mrb, one, eqq, 1, &mt)) ? 1 : mrb_test(mrb_funcall_argv(mrb, two, eqq, 1, &mt)) ? 2
+          : mrb_test(mrb_funcall_argv(mrb, three, eqq, 1, &mt)) ? 3 : 0;
+    }
+    if (k == 1) mrb_funcall_argv(mrb, self, sym_move_type_random, 0, NULL);
+    else if (k == 2) mrb_funcall_argv(mrb, self, sym_move_type_toward_player, 0, NULL);
+    else if (k == 3) mrb_funcall_argv(mrb, self, sym_move_type_custom, 0, NULL);
+}
+static mrb_value cao_usm_m(mrb_state *mrb, mrb_value self) {
+    cao_usm_fast(mrb, self);
+    return mrb_nil_value();
+}
+
+// update_self_movement (the symbol script's):
+//   if @symbol_encount
+//     update_symbol_movement if near_the_screen? && @stop_count > stop_count_threshold
+//   else _update_self_movement_with_symbol end
+static mrb_value sym_self_movement_m(mrb_state *mrb, mrb_value self) {
+    if (mrb_test(IVGET(mrb, self, sym_symbol_encount))) {
+        if (call_near(mrb, self) && stop_due(mrb, self)) {
+            if (is_native(mrb, self, sym_usm_m, sym_usm_m_)) sym_usm_fast(mrb, self);
+            else mrb_funcall_argv(mrb, self, sym_usm_m, 0, NULL);
+        }
+        return mrb_nil_value();
+    }
+    static mrb_sym inner;
+    if (!inner) inner = mrb_intern_lit(mrb, "_update_self_movement_with_symbol");
+    if (is_native(mrb, self, inner, cao_usm_m)) {
+        cao_usm_fast(mrb, self);
+        return mrb_nil_value();
+    }
+    return mrb_funcall_argv(mrb, self, inner, 0, NULL);
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -864,6 +1202,16 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "update", sc_update, MRB_ARGS_NONE() },
         { "gcb_update", gcb_update, MRB_ARGS_NONE() },
         { "moving?", moving_m, MRB_ARGS_NONE() },
+        { "distance_from_player", dfp_m, MRB_ARGS_NONE() },
+        { "reaction?", reaction_m, MRB_ARGS_NONE() },
+        { "active_symbol_encount?", active_m, MRB_ARGS_NONE() },
+        { "update_symbol_reaction", usr_m, MRB_ARGS_NONE() },
+        { "sym_update", sym_update_m, MRB_ARGS_NONE() },
+        { "update_symbol_opacity", uso_m, MRB_ARGS_NONE() },
+        { "update_symbol_movement", sym_usm_m_, MRB_ARGS_NONE() },
+        { "self_movable?", self_movable_m, MRB_ARGS_NONE() },
+        { "cao_update_self_movement", cao_usm_m, MRB_ARGS_NONE() },
+        { "sym_update_self_movement", sym_self_movement_m, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
     if (!key) key = n;
@@ -893,6 +1241,8 @@ void rgss_init_speedups(mrb_state *mrb) {
         "update_animation", "update_anime_count", "moving?", "jumping?", "real_move_speed", "real_move_speed", "dash?",
         "update_stop", "update_stop", "update_stop", "[]",
         "alive_members",
+        "distance_x_from", "distance_y_from", "x", "y", "interpreter", "running?", "stop_count_threshold",
+        "reaction_distance", "stealth?",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -930,6 +1280,25 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_update_routine_move, "update_routine_move"); S(sym_update_self_movement, "update_self_movement");
     S(sym_rms_inner, "real_move_speed_8direction"); S(sym_game_variables, "$game_variables");
     S(sym_ruby_moving, "__rgss_ruby_moving?"); S(sym_dash_plus, "DASH_PLUS");
+    S(sym_game_player, "$game_player"); S(sym_symbol_encount, "@symbol_encount"); S(sym_wait_count, "@wait_count");
+    S(sym_forming, "@forming"); S(sym_rdist, "@reaction_distance"); S(sym_rdist_dash, "@reaction_distance_with_dash");
+    S(sym_visibility_distance, "@visibility_distance"); S(sym_origin_opacity, "@origin_opacity");
+    S(sym_opacity_iv, "@opacity"); S(sym_erased, "@erased"); S(sym_stealth_count, "@stealth_count");
+    S(sym_fiber, "@fiber"); S(sym_interpreter_iv, "@interpreter"); S(sym_move_frequency, "@move_frequency");
+    S(sym_move_type, "@move_type"); S(sym_uninhibited, "@uninhibited_movement"); S(sym_dash_m, "dash?");
+    S(sym_start_forming, "start_forming"); S(sym_end_forming, "end_forming");
+    S(sym_reaction_movement, "reaction_movement"); S(sym_nonreaction_movement, "nonreaction_movement");
+    S(sym_move_type_random, "move_type_random"); S(sym_move_type_toward_player, "move_type_toward_player");
+    S(sym_move_type_custom, "move_type_custom"); S(sym_update_with_symbol, "_update_with_symbol");
+    S(sym_near_m, "near_the_screen?"); S(sym_dfp_m, "distance_from_player"); S(sym_reaction_m, "reaction?");
+    S(sym_active_m, "active_symbol_encount?"); S(sym_usr_m, "update_symbol_reaction");
+    S(sym_usm_m, "update_symbol_movement"); S(sym_self_movable_m, "self_movable?");
+    S(sym_cao_usm_m, "update_self_movement"); S(sym_le, "<="); S(sym_gt, ">"); S(sym_next, "next");
+    S(sym_ruby_dfp, "__rgss_ruby_distance_from_player"); S(sym_ruby_reaction, "__rgss_ruby_reaction?");
+    S(sym_ruby_active, "__rgss_ruby_active_symbol_encount?"); S(sym_ruby_usr, "__rgss_ruby_update_symbol_reaction");
+    S(sym_ruby_uso, "__rgss_ruby_update_symbol_opacity"); S(sym_ruby_usm, "__rgss_ruby_update_symbol_movement");
+    S(sym_ruby_sym_usm, "__rgss_ruby_update_self_movement"); S(sym_ruby_self_movable, "__rgss_ruby_self_movable?");
+    S(sym_ruby_sym_update, "__rgss_ruby_update");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));

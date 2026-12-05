@@ -648,6 +648,163 @@ RUBY3
   end
 end
 
+# The enemy-symbol script (シンボルエンカウント) and the off-screen movement
+# script: up to ~100 symbols per map each work out several times per frame
+# how far the player is, whether to chase, how see-through to be and whether
+# to move. Natively (src/rgss/speedups.c), with what they use recorded.
+{
+  "distance_x_from" => [:Game_Character, :distance_x_from, <<'RUBY'],
+  def distance_x_from(x)
+    result = @x - x
+    if $game_map.loop_horizontal? && result.abs > $game_map.width / 2
+      if result < 0
+        result += $game_map.width
+      else
+        result -= $game_map.width
+      end
+    end
+    result
+  end
+RUBY
+  "distance_y_from" => [:Game_Character, :distance_y_from, <<'RUBY'],
+  def distance_y_from(y)
+    result = @y - y
+    if $game_map.loop_vertical? && result.abs > $game_map.height / 2
+      if result < 0
+        result += $game_map.height
+      else
+        result -= $game_map.height
+      end
+    end
+    result
+  end
+RUBY
+  "x" => [:Game_CharacterBase, :x, "  attr_reader   :x                        # マップ X 座標（論理座標）\n"],
+  "y" => [:Game_CharacterBase, :y, "  attr_reader   :y                        # マップ Y 座標（論理座標）\n"],
+  "interpreter" => [:Game_Map, :interpreter, "  attr_reader   :interpreter              # マップイベント用インタプリタ\n"],
+  "running?" => [:Game_Interpreter, :running?, "  def running?\n    @fiber != nil\n  end\n"],
+  "stop_count_threshold" => [:Game_Event, :stop_count_threshold, "  def stop_count_threshold\n    30 * (5 - @move_frequency)\n  end\n"],
+  "stealth?" => [:Game_Player, :stealth?, "  def stealth?\n    !@stealth_count.zero?\n  end\n"],
+  "reaction_distance" => [:Game_Event, :reaction_distance, <<'RUBY'],
+  def reaction_distance
+    if @forming
+      @reaction_distance_with_dash.next
+    elsif $game_player.dash? && $game_player.moving?
+      @reaction_distance_with_dash
+    else
+      @reaction_distance
+    end
+  end
+RUBY
+}.each do |slot, (klass, meth, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), meth, slot) if Object.const_defined?(klass)
+  end
+end
+
+__rgss_speedup([<<'RUBY', <<'RUBY2']) do
+  def update_self_movement
+    if self_movable?
+      case @move_type
+      when 1;  move_type_random
+      when 2;  move_type_toward_player
+      when 3;  move_type_custom
+      end
+    end
+  end
+RUBY
+  def self_movable?
+    return false unless @uninhibited_movement || near_the_screen?
+    return false unless @stop_count > stop_count_threshold
+    return true
+  end
+RUBY2
+  __rgss_install_native(Game_Event, :self_movable?)
+  __rgss_install_native(Game_Event, :update_self_movement, "cao_update_self_movement")
+end
+
+{
+  [:distance_from_player, nil] => <<'RUBY',
+  def distance_from_player
+    distance_x_from($game_player.x).abs + distance_y_from($game_player.y).abs
+  end
+RUBY
+  [:reaction?, nil] => <<'RUBY',
+  def reaction?
+    distance_from_player <= reaction_distance
+  end
+RUBY
+  [:active_symbol_encount?, nil] => <<'RUBY',
+  def active_symbol_encount?
+    if $game_map.interpreter.running?
+      false
+    elsif @erased || $game_player.stealth?
+      @forming = false
+      false
+    else
+      true
+    end
+  end
+RUBY
+  [:update, "sym_update"] => <<'RUBY',
+  alias _update_with_symbol update
+  def update
+    update_symbol_reaction if @symbol_encount && @wait_count <= 0 && !@move_route_forcing
+    _update_with_symbol
+  end
+RUBY
+  [:update_symbol_reaction, nil] => <<'RUBY',
+  def update_symbol_reaction
+    if active_symbol_encount?
+      if !@forming && reaction?
+        start_forming
+      elsif @forming && !reaction?
+        end_forming
+      end
+      @forming = reaction?
+    end
+  end
+RUBY
+  [:update_symbol_opacity, nil] => <<'RUBY',
+  def update_symbol_opacity
+    if @visibility_distance.zero?
+      @opacity = @origin_opacity
+    else
+      @opacity = @origin_opacity - 50 * (distance_from_player - @visibility_distance)
+    end
+  end
+RUBY
+  [:update_self_movement, "sym_update_self_movement"] => <<'RUBY',
+  alias _update_self_movement_with_symbol update_self_movement
+  def update_self_movement
+    if @symbol_encount
+      update_symbol_movement if near_the_screen? && @stop_count > stop_count_threshold
+    else
+      _update_self_movement_with_symbol
+    end
+  end
+RUBY
+  [:update_symbol_movement, nil] => <<'RUBY',
+  def update_symbol_movement
+    if near_the_screen? && @stop_count > stop_count_threshold
+      if active_symbol_encount?
+        @forming ? reaction_movement : nonreaction_movement
+      else
+        nonreaction_movement
+      end
+    end
+  end
+RUBY
+}.each do |(meth, key), original|
+  __rgss_speedup(original) do
+    if key
+      __rgss_install_native(Game_Event, meth, key)
+    else
+      __rgss_install_native(Game_Event, meth)
+    end
+  end
+end
+
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
