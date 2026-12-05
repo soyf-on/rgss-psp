@@ -8,6 +8,7 @@
 
 #include <mruby/array.h>
 #include <mruby/class.h>
+#include <mruby/gc.h>
 #include <stdio.h>
 
 RgssPerf rgss_perf;
@@ -24,6 +25,11 @@ static int skip_total; // frames not drawn (frame skipping, below)
 
 static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned long t_end) {
     unsigned long script = t_frame_end ? t_start - t_frame_end : 0;
+    if (script > 100000 && rgss_mrb) { // a hitch: log what the GC was doing
+        mrb_gc *gc = &rgss_mrb->gc;
+        printf("[slow] frame %u: script %lu ms (gc state %d, live %lu, live after mark %lu)\n", frames_total,
+               script / 1000, (int)gc->state, (unsigned long)gc->live, (unsigned long)gc->live_after_mark);
+    }
     unsigned long end = plat_wait_us; // waiting happens inside the frame calls
     unsigned long draw = (t_end - t_start) > end ? (t_end - t_start) - end : 0;
     plat_wait_us = 0;

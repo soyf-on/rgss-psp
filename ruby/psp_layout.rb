@@ -121,6 +121,19 @@ def __rgss_install_field_layout
       end
     end
   end
+  if defined?(Scene_Title)
+    # Title screen: background and title text cover the screen too (the
+    # command window keeps the normal layout).
+    Scene_Title.class_eval do
+      alias_method :__psp_title_start, :start
+      def start
+        __psp_title_start
+        [@sprite1, @sprite2, @foreground_sprite].each do |sp|
+          sp.__field_layer = true if sp.is_a?(Sprite) && !sp.disposed?
+        end
+      end
+    end
+  end
   if defined?(Scene_MenuBase)
     Scene_MenuBase.class_eval do
       alias_method :__psp_create_background, :create_background
