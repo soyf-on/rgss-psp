@@ -425,6 +425,56 @@ static mrb_value attr(mrb_state *mrb, mrb_value obj, int slot) {
     return mrb_funcall_argv(mrb, obj, orig_mid[slot], 0, NULL);
 }
 
+// What Sprite_Character's native updates rely on being original, checked
+// once per (sprite class, character class, method change) instead of on
+// every call (dozens per sprite per frame).
+typedef struct {
+    struct RClass *sc, *cc;
+    uint32_t gen, notes;
+    mrb_bool valid;
+    mrb_bool attr_ok[O_COUNT];     // the character's attribute readers (A_*)
+    mrb_bool set_ok[O_COUNT];      // the sprite's setters (O_SET_*)
+    mrb_bool src_rect_ok;          // Sprite#src_rect (the engine's: @src_rect)
+} SprCtx;
+static SprCtx sctx;
+static mrb_sym sym_src_rect_iv;
+
+static const SprCtx *spr_ctx(mrb_state *mrb, mrb_value self, mrb_value ch) {
+    if (mrb_immediate_p(self) || mrb_immediate_p(ch)) return NULL;
+    struct RClass *sc = mrb_class(mrb, self), *cc = mrb_class(mrb, ch);
+    if (sctx.valid && sctx.sc == sc && sctx.cc == cc && sctx.gen == mrb_method_gen && sctx.notes == notes_gen) return &sctx;
+    static const int attrs[] = { A_TILE_ID, A_CHAR_NAME, A_CHAR_INDEX, A_PATTERN, A_DIRECTION, A_OPACITY, A_BLEND,
+                                 A_BUSH, A_TRANSPARENT, A_ANIM_ID, A_BALLOON_ID };
+    static const int sets[] = { O_SET_X, O_SET_Y, O_SET_Z, O_SET_OPACITY, O_SET_BLEND, O_SET_BUSH, O_SET_VISIBLE };
+    memset(sctx.attr_ok, 0, sizeof sctx.attr_ok);
+    memset(sctx.set_ok, 0, sizeof sctx.set_ok);
+    for (unsigned i = 0; i < sizeof attrs / sizeof attrs[0]; i++) sctx.attr_ok[attrs[i]] = is_original(mrb, ch, attrs[i]);
+    for (unsigned i = 0; i < sizeof sets / sizeof sets[0]; i++) sctx.set_ok[sets[i]] = is_original(mrb, self, sets[i]);
+    sctx.src_rect_ok = is_original(mrb, self, O_SRC_RECT);
+    sctx.sc = sc;
+    sctx.cc = cc;
+    sctx.gen = mrb_method_gen;
+    sctx.notes = notes_gen;
+    sctx.valid = TRUE;
+    return &sctx;
+}
+
+// character.<attribute> with the reader known to be the original (ctx)
+static mrb_value attr_c(mrb_state *mrb, const SprCtx *c, mrb_value obj, int slot) {
+    static IvSite sites[O_COUNT];
+    if (c && c->attr_ok[slot]) return ivget_site(mrb, obj, attr_iv[slot], &sites[slot]);
+    return mrb_funcall_argv(mrb, obj, orig_mid[slot], 0, NULL);
+}
+
+// sprite.<field> = v, the engine's setter known (ctx) to be in place
+static void set_field_c(mrb_state *mrb, const SprCtx *c, mrb_value self, int slot, int field, mrb_sym setter, mrb_value v) {
+    if (c && c->set_ok[slot]) {
+        if (mrb_integer_p(v) && rgss_sprite_set(mrb, self, field, mrb_integer(v))) return;
+        if (mrb_float_p(v) && rgss_sprite_set(mrb, self, field, (mrb_int)mrb_float(v))) return; // (to_i)
+    }
+    mrb_funcall_argv(mrb, self, setter, 1, &v);
+}
+
 static mrb_int floor_mod(mrb_int a, mrb_int b) { mrb_int m = a % b; return (m != 0 && (m < 0) != (b < 0)) ? m + b : m; }
 
 static mrb_sym sym_character, sym_cw, sym_ch, sym_character_index, sym_set, sym_opacity_set, sym_blend_set,
@@ -441,16 +491,18 @@ static mrb_sym sym_character, sym_cw, sym_ch, sym_character_index, sym_set, sym_
 static mrb_value update_src_rect(mrb_state *mrb, mrb_value self) {
     mrb_value tile = IVGET(mrb, self, sym_tile_id);
     mrb_value ch = IVGET(mrb, self, sym_character);
-    if (mrb_integer_p(tile) && is_original(mrb, ch, A_CHAR_INDEX) && is_original(mrb, ch, A_PATTERN) &&
-        is_original(mrb, ch, A_DIRECTION) && is_original(mrb, self, O_SRC_RECT)) {
+    const SprCtx *c = spr_ctx(mrb, self, ch);
+    if (mrb_integer_p(tile) && c && c->attr_ok[A_CHAR_INDEX] && c->attr_ok[A_PATTERN] && c->attr_ok[A_DIRECTION] &&
+        c->src_rect_ok) {
         if (mrb_integer(tile) != 0) return mrb_nil_value();
-        mrb_value index = attr(mrb, ch, A_CHAR_INDEX), pattern = attr(mrb, ch, A_PATTERN);
-        mrb_value dir = attr(mrb, ch, A_DIRECTION), cw = IVGET(mrb, self, sym_cw), chh = IVGET(mrb, self, sym_ch);
+        mrb_value index = attr_c(mrb, c, ch, A_CHAR_INDEX), pattern = attr_c(mrb, c, ch, A_PATTERN);
+        mrb_value dir = attr_c(mrb, c, ch, A_DIRECTION), cw = IVGET(mrb, self, sym_cw), chh = IVGET(mrb, self, sym_ch);
         if (mrb_integer_p(index) && mrb_integer_p(pattern) && mrb_integer_p(dir) && mrb_integer_p(cw) && mrb_integer_p(chh)) {
             mrb_int i = mrb_integer(index), pt = mrb_integer(pattern) < 3 ? mrb_integer(pattern) : 1;
             mrb_int sx = (floor_mod(i, 4) * 3 + pt) * mrb_integer(cw);
             mrb_int sy = (int_div(i, 4) * 4 + int_div(mrb_integer(dir) - 2, 2)) * mrb_integer(chh);
-            mrb_value rect = mrb_funcall_argv(mrb, self, orig_mid[O_SRC_RECT], 0, NULL);
+            mrb_value rect = IVGET(mrb, self, sym_src_rect_iv); // (the engine's src_rect reader returns it)
+            if (mrb_nil_p(rect)) rect = mrb_funcall_argv(mrb, self, orig_mid[O_SRC_RECT], 0, NULL);
             RRect *r = rgss_sprite_src_rect(mrb, self);
             if (r && is_original(mrb, rect, O_RECT_SET)) { // Rect#set, done in place
                 *r = (RRect){ (int)sx, (int)sy, (int)mrb_integer(cw), (int)mrb_integer(chh) };
@@ -480,11 +532,12 @@ static void set_field(mrb_state *mrb, mrb_value self, int slot, int field, mrb_s
 
 static void update_other_in(mrb_state *mrb, mrb_value self) {
     mrb_value ch = IVGET(mrb, self, sym_character);
-    set_field(mrb, self, O_SET_OPACITY, RGSS_SPR_OPACITY, sym_opacity_set, attr(mrb, ch, A_OPACITY));
-    set_field(mrb, self, O_SET_BLEND, RGSS_SPR_BLEND, sym_blend_set, attr(mrb, ch, A_BLEND));
-    set_field(mrb, self, O_SET_BUSH, RGSS_SPR_BUSH, sym_bush_set, attr(mrb, ch, A_BUSH));
-    mrb_value v = mrb_bool_value(!mrb_test(attr(mrb, ch, A_TRANSPARENT)));
-    if (is_original(mrb, self, O_SET_VISIBLE)) rgss_sprite_set(mrb, self, RGSS_SPR_VISIBLE, mrb_test(v));
+    const SprCtx *c = spr_ctx(mrb, self, ch);
+    set_field_c(mrb, c, self, O_SET_OPACITY, RGSS_SPR_OPACITY, sym_opacity_set, attr_c(mrb, c, ch, A_OPACITY));
+    set_field_c(mrb, c, self, O_SET_BLEND, RGSS_SPR_BLEND, sym_blend_set, attr_c(mrb, c, ch, A_BLEND));
+    set_field_c(mrb, c, self, O_SET_BUSH, RGSS_SPR_BUSH, sym_bush_set, attr_c(mrb, c, ch, A_BUSH));
+    mrb_value v = mrb_bool_value(!mrb_test(attr_c(mrb, c, ch, A_TRANSPARENT)));
+    if (c && c->set_ok[O_SET_VISIBLE]) rgss_sprite_set(mrb, self, RGSS_SPR_VISIBLE, mrb_test(v));
     else mrb_funcall_argv(mrb, self, sym_visible_set, 1, &v);
 }
 
@@ -499,9 +552,10 @@ static mrb_value update_other(mrb_state *mrb, mrb_value self) {
 //   @character_index != @character.character_index
 static mrb_value graphic_changed_fast(mrb_state *mrb, mrb_value self) {
     mrb_value ch = IVGET(mrb, self, sym_character);
-    if (!mrb_equal(mrb, IVGET(mrb, self, sym_tile_id), attr(mrb, ch, A_TILE_ID))) return mrb_true_value();
-    if (!mrb_equal(mrb, IVGET(mrb, self, sym_character_name), attr(mrb, ch, A_CHAR_NAME))) return mrb_true_value();
-    return mrb_bool_value(!mrb_equal(mrb, IVGET(mrb, self, sym_character_index), attr(mrb, ch, A_CHAR_INDEX)));
+    const SprCtx *c = spr_ctx(mrb, self, ch);
+    if (!mrb_equal(mrb, IVGET(mrb, self, sym_tile_id), attr_c(mrb, c, ch, A_TILE_ID))) return mrb_true_value();
+    if (!mrb_equal(mrb, IVGET(mrb, self, sym_character_name), attr_c(mrb, c, ch, A_CHAR_NAME))) return mrb_true_value();
+    return mrb_bool_value(!mrb_equal(mrb, IVGET(mrb, self, sym_character_index), attr_c(mrb, c, ch, A_CHAR_INDEX)));
 }
 static mrb_value graphic_changed(mrb_state *mrb, mrb_value self) {
     return checked(mrb, self, graphic_changed_fast(mrb, self), TRUE, mrb_intern_lit(mrb, "__rgss_ruby_graphic_changed?"), 0, NULL);
@@ -1701,7 +1755,7 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_ruby_uso, "__rgss_ruby_update_symbol_opacity"); S(sym_ruby_usm, "__rgss_ruby_update_symbol_movement");
     S(sym_ruby_sym_usm, "__rgss_ruby_update_self_movement"); S(sym_ruby_self_movable, "__rgss_ruby_self_movable?");
     S(sym_ruby_sym_update, "__rgss_ruby_update");
-    S(sym_trigger, "@trigger");
+    S(sym_trigger, "@trigger"); S(sym_src_rect_iv, "@src_rect");
     S(sym_vehicle_type, "@vehicle_type"); S(sym_vehicles, "@vehicles"); S(sym_disable_dashing, "@disable_dashing");
     S(sym_boat, "boat"); S(sym_ship, "ship"); S(sym_airship, "airship"); S(sym_press, "press?");
     S(sym_dash_rev, "dash_rev?"); S(sym_dash_seal, "DASH_SEAL"); S(sym_dash_rev_c, "DASH_REV");
