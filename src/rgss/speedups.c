@@ -590,8 +590,10 @@ static void update_position_in(mrb_state *mrb, mrb_value self) {
     else mrb_funcall_argv(mrb, self, sym_sp1_inner, 0, NULL);
 }
 
-static void clear_class_array(mrb_state *mrb, struct RClass *c, mrb_sym cv) {
-    mrb_value a = mrb_cv_get(mrb, mrb_obj_value(c), cv);
+static void clear_class_array(mrb_state *mrb, struct RClass *c, mrb_sym cv, int *hint) {
+    mrb_value a;
+    // (defined in c itself: its own table, where a class variable lookup looks first)
+    if (!mrb_obj_iv_get_hint(mrb, (struct RObject *)c, cv, hint, &a)) a = mrb_cv_get(mrb, mrb_obj_value(c), cv);
     if (mrb_array_p(a) && RARRAY_LEN(a) == 0) return; // clearing an empty array changes nothing
     mrb_funcall_argv(mrb, a, mrb_intern_lit(mrb, "clear"), 0, NULL);
 }
@@ -618,8 +620,24 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     if (!(is_original(mrb, self, O_SB_UPDATE_ANIM) && is_original(mrb, self, O_SB_ANIM_P) &&
           mrb_nil_p(IVGET(mrb, self, sym_animation))))
         mrb_funcall_argv(mrb, self, sym_update_animation, 0, NULL);
-    clear_class_array(mrb, sb, sym_ani_checker);
-    clear_class_array(mrb, sb, sym_ani_spr_checker);
+    static int h1 = -1, h2 = -1;
+    clear_class_array(mrb, sb, sym_ani_checker, &h1);
+    clear_class_array(mrb, sb, sym_ani_spr_checker, &h2);
+
+    // A character far off the screen (beyond 14 x 10 tiles from its center;
+    // the screen is 15 x 8.5 tiles) with no animation or balloon on its sprite
+    // can't be seen: its picture, position and look aren't worth working out
+    // (~100 such sprites per frame on big maps). It's fully updated again
+    // before it can come into view. New animations/balloons still start below.
+    mrb_value bd = IVGET(mrb, self, sym_balloon_duration);
+    mrb_value ch = IVGET(mrb, self, sym_character);
+    mrb_bool far = FALSE;
+    if (mrb_nil_p(IVGET(mrb, self, sym_animation)) && mrb_integer_p(bd) && mrb_integer(bd) <= 0 &&
+        !mrb_test(IVGET(mrb, self, sym_balloon_sprite)) && !mrb_immediate_p(ch)) {
+        mrb_bool near;
+        if (near_fast(mrb, ch, mrb_fixnum_value(14), mrb_fixnum_value(10), &near)) far = !near;
+    }
+    if (!far) {
 
     // update_bitmap: only does something when graphic_changed?
     if (is_original(mrb, self, O_SC_UPDATE_BITMAP) && is_native(mrb, self, sym_graphic_changed_m, graphic_changed)) {
@@ -632,12 +650,11 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     update_position_in(mrb, self);
     if (is_native(mrb, self, sym_update_other_m, update_other)) update_other_in(mrb, self);
     else mrb_funcall_argv(mrb, self, sym_update_other_m, 0, NULL);
+    }
     // update_balloon: only while @balloon_duration > 0
-    mrb_value bd = IVGET(mrb, self, sym_balloon_duration);
     if (!(is_original(mrb, self, O_SC_UPDATE_BALLOON) && mrb_integer_p(bd) && mrb_integer(bd) <= 0))
         mrb_funcall_argv(mrb, self, sym_update_balloon, 0, NULL);
     // setup_new_effect: only when an animation or balloon is about to start
-    mrb_value ch = IVGET(mrb, self, sym_character);
     if (is_original(mrb, self, O_SC_SETUP_EFFECT) && is_original(mrb, self, O_SB_ANIM_P)) {
         mrb_value aid = attr(mrb, ch, A_ANIM_ID);
         mrb_bool start_anim = !(mrb_integer_p(aid) && mrb_integer(aid) <= 0) && mrb_nil_p(IVGET(mrb, self, sym_animation));
