@@ -245,6 +245,9 @@ static mrb_value gfx_fadein(mrb_state *mrb, mrb_value self) {
 }
 
 static mrb_value gfx_freeze(mrb_state *mrb, mrb_value self) {
+    // a scene change: a good moment to get under the memory budget (the next
+    // scene loads its images; a pause now isn't seen, one mid-battle is)
+    rgss_free_memory(mrb, 0);
     if (!frozen_tex) frozen_tex = plat_tex_create(PLAT_SCREEN_W, PLAT_SCREEN_H);
     if (!frozen_tex) mrb_raise(mrb, E_RUNTIME_ERROR, "out of memory (Graphics.freeze)");
     int stride;
