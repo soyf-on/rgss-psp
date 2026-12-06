@@ -59,6 +59,7 @@ def __rgss_boot
     _id, name, data = script
     code = Zlib::Inflate.inflate(data) # not kept afterwards: saves ~1.6 MB
     if name.to_s == "Main" # the game starts here: report startup first
+      __rgss_script_cache_save
       __rgss_install_psp_layout
       slow = times.sort_by { |t, _| -t }.first(8).map { |t, n| "#{n} #{(t * 1000).round}ms" }
       puts "[boot] scripts loaded in #{((Time.now - t0) * 1000).round} ms; slowest: #{slow.join(", ")}"
