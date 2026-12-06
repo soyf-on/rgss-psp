@@ -388,7 +388,15 @@ static long lz4_decode(const unsigned char *src, long srclen, unsigned char *dst
             do { if (ip >= iend) return -1; c = *ip++; lit += c; } while (c == 255);
         }
         if (lit > iend - ip || lit > oend - op) return -1;
-        memcpy(op, ip, (size_t)lit);
+        // short copies 8 bytes at a time (may copy a little extra, only where
+        // there's room on both sides): most runs are a few bytes, and a
+        // memcpy call each was a big part of decoding on the PSP
+        if (lit <= 16 && iend - ip >= 16 && oend - op >= 16) {
+            memcpy(op, ip, 8);
+            memcpy(op + 8, ip + 8, 8);
+        } else {
+            memcpy(op, ip, (size_t)lit);
+        }
         op += lit;
         ip += lit;
         if (ip >= iend) break; // the last sequence has only literals
@@ -404,7 +412,11 @@ static long lz4_decode(const unsigned char *src, long srclen, unsigned char *dst
         ml += 4;
         if (ml > oend - op) return -1;
         const unsigned char *m = op - off;
-        if (off >= ml) {
+        if (off >= 8 && ml <= 16 && oend - op >= 16) { // (non-overlapping 8-byte steps)
+            memcpy(op, m, 8);
+            memcpy(op + 8, m + 8, 8);
+            op += ml;
+        } else if (off >= ml) {
             memcpy(op, m, (size_t)ml);
             op += ml;
         } else {
