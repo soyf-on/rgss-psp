@@ -66,6 +66,7 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
                skip_total, pace_div);
         skip_total = 0;
         rgss_drawprof_report();
+        { extern void rgss_audio_report(void); rgss_audio_report(); }
         plat_report_memory();
         plat_log_commit();
         sum_script = sum_draw = sum_end = max_total = 0;

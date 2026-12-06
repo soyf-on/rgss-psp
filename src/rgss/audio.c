@@ -186,11 +186,39 @@ static MixSound *se_get(const char *path) {
     return s;
 }
 
+// Diagnostics: which sound effects the game starts, per log report ([se] lines).
+#define SE_STATS 12
+static struct { char name[48]; unsigned n; } se_stats[SE_STATS];
+static unsigned se_other;
+static void se_count(const char *name) {
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    for (int i = 0; i < SE_STATS; i++) {
+        if (se_stats[i].n && !strcmp(se_stats[i].name, base)) { se_stats[i].n++; return; }
+        if (!se_stats[i].n) {
+            snprintf(se_stats[i].name, sizeof se_stats[i].name, "%s", base);
+            se_stats[i].n = 1;
+            return;
+        }
+    }
+    se_other++;
+}
+void rgss_audio_report(void) {
+    if (!se_stats[0].n) return;
+    printf("[se] started:");
+    for (int i = 0; i < SE_STATS && se_stats[i].n; i++) printf(" %s x%u", se_stats[i].name, se_stats[i].n);
+    if (se_other) printf(" (others x%u)", se_other);
+    printf("\n");
+    memset(se_stats, 0, sizeof se_stats);
+    se_other = 0;
+}
+
 static mrb_value audio_se_play(mrb_state *mrb, mrb_value self) {
     char *name;
     mrb_int vol = 80, pitch = 100;
     mrb_get_args(mrb, "z|ii", &name, &vol, &pitch);
     if (!enabled) return mrb_nil_value();
+    se_count(name);
     char path[512];
     if (!find_audio(name, "wav", path, sizeof path)) {
         missing(name);
