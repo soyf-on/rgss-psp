@@ -9,6 +9,7 @@
 #include <pspmp3.h>
 #include <psputility.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -48,7 +49,18 @@ typedef struct {
     short pcmbuf[MP3_FRAME * 2 * 2] __attribute__((aligned(64)));
     short outbuf[OUT_BLOCK * 2] __attribute__((aligned(64)));
     int outn;                    // samples waiting in outbuf
+    // Read-ahead (filled by the reader thread, so the decoding thread doesn't
+    // wait for the memory stick while the game loads images): file bytes
+    // [r_start, r_start + r_len) at ring[r_head...] (wrapping).
+    unsigned char *ring;
+    long r_start, r_len, r_head;
+    volatile unsigned gen;       // bumped when the file or position changes
+    SceUID lock;
+    char rpath[512];             // the reader's file (its own handle)
+    unsigned rgen;               // gen the reader's handle/position is for
 } Stream;
+
+#define RING (192 * 1024)        // ~12 s of a 128 kbps MP3
 
 enum { CMD_NONE, CMD_PLAY, CMD_STOP };
 
@@ -60,6 +72,87 @@ static int audio_ok;
 
 void plat_audio_lock(void) { if (audio_ok) sceKernelWaitSema(mix_lock_sema, 1, NULL); }
 void plat_audio_unlock(void) { if (audio_ok) sceKernelSignalSema(mix_lock_sema, 1); }
+
+// --- Read-ahead ------------------------------------------------------------
+
+static void ring_reset(Stream *s, long pos) { // (caller holds s->lock)
+    s->r_start = pos;
+    s->r_len = 0;
+    s->r_head = 0;
+    s->gen++;
+}
+
+// Takes up to n bytes at file offset pos from the read-ahead; returns how many.
+static int ring_take(Stream *s, long pos, unsigned char *dst, int n) {
+    int got = 0;
+    sceKernelWaitSema(s->lock, 1, NULL);
+    if (s->ring && pos == s->r_start && s->r_len > 0) {
+        got = n < s->r_len ? n : (int)s->r_len;
+        int first = RING - (int)s->r_head < got ? RING - (int)s->r_head : got;
+        memcpy(dst, s->ring + s->r_head, (size_t)first);
+        if (got > first) memcpy(dst + first, s->ring, (size_t)(got - first));
+        s->r_head = (s->r_head + got) % RING;
+        s->r_start += got;
+        s->r_len -= got;
+    } else if (pos != s->r_start) {
+        ring_reset(s, pos); // (a jump: the reader starts over from here)
+    }
+    sceKernelSignalSema(s->lock, 1);
+    return got;
+}
+
+// After reading n bytes at pos directly: the read-ahead continues after them.
+static void ring_skip(Stream *s, long pos, int n) {
+    sceKernelWaitSema(s->lock, 1, NULL);
+    if (s->r_start == pos && s->r_len == 0) {
+        s->r_start = pos + n;
+        s->gen++;
+    }
+    sceKernelSignalSema(s->lock, 1);
+}
+
+// One thread for both streams: keeps their read-aheads full, 16 KB at a time.
+static int reader_thread(SceSize args, void *argp) {
+    static unsigned char chunk[16 * 1024];
+    SceUID fds[2] = { -1, -1 };
+    for (;;) {
+        int did = 0;
+        for (int k = 0; k < 2; k++) {
+            Stream *s = &streams[k];
+            sceKernelWaitSema(s->lock, 1, NULL);
+            unsigned gen = s->gen;
+            int want = s->active && s->ring && s->r_len < RING - (int)sizeof chunk;
+            long pos = s->r_start + s->r_len, size = s->size;
+            int reopen = strcmp(s->rpath, s->path) != 0 || fds[k] < 0;
+            if (reopen) snprintf(s->rpath, sizeof s->rpath, "%s", s->path);
+            s->rgen = gen;
+            sceKernelSignalSema(s->lock, 1);
+            if (!want || pos >= size) continue;
+            if (reopen) {
+                if (fds[k] >= 0) sceIoClose(fds[k]);
+                fds[k] = sceIoOpen(s->rpath, PSP_O_RDONLY, 0777);
+                if (fds[k] < 0) continue;
+            }
+            int n = (int)sizeof chunk;
+            if (n > size - pos) n = (int)(size - pos);
+            sceIoLseek32(fds[k], (int)pos, PSP_SEEK_SET);
+            n = sceIoRead(fds[k], chunk, n);
+            if (n <= 0) continue;
+            sceKernelWaitSema(s->lock, 1, NULL);
+            if (s->gen == gen && s->r_start + s->r_len == pos && s->r_len + n <= RING) { // (nothing moved meanwhile)
+                long at = (s->r_head + s->r_len) % RING;
+                int first = RING - (int)at < n ? RING - (int)at : n;
+                memcpy(s->ring + at, chunk, (size_t)first);
+                if (n > first) memcpy(s->ring, chunk + first, (size_t)(n - first));
+                s->r_len += n;
+                did = 1;
+            }
+            sceKernelSignalSema(s->lock, 1);
+        }
+        if (!did) sceKernelDelayThread(20000);
+    }
+    return 0;
+}
 
 static void stream_close(Stream *s) {
     if (s->handle >= 0) {
@@ -80,9 +173,15 @@ static int stream_feed(Stream *s) {
         SceUChar8 *dst;
         SceInt32 towrite, srcpos;
         if (sceMp3GetInfoToAddStreamData(s->handle, &dst, &towrite, &srcpos) < 0) return 0;
-        sceIoLseek32(s->fd, srcpos, PSP_SEEK_SET);
-        int n = sceIoRead(s->fd, dst, towrite);
-        if (n < 0) return 0;
+        // from the read-ahead; whatever it hasn't (yet) straight from the file
+        int n = ring_take(s, srcpos, dst, towrite);
+        if (n < towrite && srcpos + n < s->size) {
+            sceIoLseek32(s->fd, srcpos + n, PSP_SEEK_SET);
+            int m = sceIoRead(s->fd, dst + n, towrite - n);
+            if (m < 0) return 0;
+            ring_skip(s, srcpos + n, m);
+            n += m;
+        }
         sceMp3NotifyAddStreamData(s->handle, n);
         if (n == 0 || srcpos + n >= s->size) s->fed_eof = 1;
         if (n == 0) break;
@@ -107,6 +206,9 @@ static int stream_open(Stream *s) {
     audio_stat_open[s - streams]++;
     s->fd = sceIoOpen(s->path, PSP_O_RDONLY, 0777);
     if (s->fd < 0) return 0;
+    sceKernelWaitSema(s->lock, 1, NULL);
+    ring_reset(s, 0); // (a new file: the reader reopens and starts at its beginning)
+    sceKernelSignalSema(s->lock, 1);
     SceMp3InitArg arg;
     memset(&arg, 0, sizeof arg);
     arg.mp3StreamStart = 0;
@@ -244,11 +346,16 @@ int plat_audio_init(void) {
         s->fd = -1;
         s->loop_end = -1;
         s->sema = sceKernelCreateSema("stream", 0, 0, 1, NULL);
+        s->lock = sceKernelCreateSema("ring", 0, 1, 1, NULL);
+        s->ring = malloc(RING);
         s->channel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, OUT_BLOCK, PSP_AUDIO_FORMAT_STEREO);
         SceUID th = sceKernelCreateThread(i ? "bgs" : "bgm", stream_thread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
         Stream *arg = s;
         if (th >= 0) sceKernelStartThread(th, sizeof arg, &arg);
     }
+    // (below the decoding threads, above the game)
+    SceUID rt = sceKernelCreateThread("mp3read", reader_thread, 0x14, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+    if (rt >= 0) sceKernelStartThread(rt, 0, NULL);
     SceUID mt = sceKernelCreateThread("mixer", mixer_thread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
     if (mt >= 0) sceKernelStartThread(mt, 0, NULL);
     audio_ok = 1;
