@@ -10,7 +10,8 @@
 
 typedef struct {
     MixSound *s;
-    uint32_t pos;  // position in source frames, 16.16 fixed point
+    uint64_t pos;  // position in source frames, 16.16 fixed point (64-bit: sounds over
+                   // 65535 frames -- 3 s at 22 kHz -- wrapped around and never ended)
     uint32_t step; // source frames per output frame, 16.16
     int vol;       // 0-256
 } Voice;
@@ -190,7 +191,7 @@ static int me_fill(long first) {
 // --- Rendering -----------------------------------------------------------------
 
 // Sample `frame` (16.16 position) of a buffer, interpolated, as left/right.
-static inline void sample_at(const int16_t *pcm, int channels, int frames, uint32_t pos, int *l, int *r) {
+static inline void sample_at(const int16_t *pcm, int channels, int frames, uint64_t pos, int *l, int *r) {
     int i = (int)(pos >> 16);
     int frac = (int)((pos >> 4) & 0xFFF);
     int j = i + 1 < frames ? i + 1 : i;
