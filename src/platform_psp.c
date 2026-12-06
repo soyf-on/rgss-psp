@@ -65,6 +65,7 @@ void plat_set_transform(float scale, float off_x, float off_y) {
 }
 static volatile int running = 1;
 static unsigned buttons;
+static int stick_y;
 static void *draw_buf; // VRAM offset of the buffer being drawn this frame
 static void *disp_buf; // VRAM offset of the buffer on screen (last finished frame)
 #define MAX_SHOTS 16
@@ -282,9 +283,16 @@ void plat_poll(void) {
     buttons = 0;
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
         if (pad.Buttons & map[i].psp) buttons |= map[i].plat;
+    // The nub rests near 128 but not exactly (and drifts on worn PSPs): a
+    // dead zone, then the rest of the range stretched back to 0..127.
+    int y = (int)pad.Ly - 128, dead = 40;
+    stick_y = y > dead ? (y - dead) * 127 / (127 - dead) : y < -dead ? (y + dead) * 127 / (128 - dead) : 0;
+    if (stick_y > 127) stick_y = 127;
+    if (stick_y < -127) stick_y = -127;
 }
 
 unsigned plat_buttons(void) { return buttons; }
+int plat_stick_y(void) { return stick_y; }
 
 static void save_shot(void);
 void plat_report_memory(void);

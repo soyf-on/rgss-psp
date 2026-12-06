@@ -34,10 +34,12 @@ static int tick;
 
 // Developer option: rgss_input.txt in the game folder scripts button presses
 // for automated tests, one per line: "<frame> <RGSS button> [frames held]",
-// e.g. "200 C" presses confirm on the 200th Input.update.
+// e.g. "200 C" presses confirm on the 200th Input.update; STICK_UP and
+// STICK_DOWN push the analog stick all the way.
 #define MAX_SCRIPTED 2048
 static struct { int frame, key, len; } scripted[MAX_SCRIPTED];
 static int nscripted;
+enum { S_STICK_UP = K_COUNT, S_STICK_DOWN, S_COUNT };
 
 static void load_scripted_input(void) {
     FILE *f = fopen("rgss_input.txt", "r");
@@ -50,6 +52,8 @@ static void load_scripted_input(void) {
         if (sscanf(line, "%d %15s %d", &frame, name, &len) < 2) continue;
         for (int k = 0; k < K_COUNT; k++)
             if (!strcmp(name, key_names[k])) scripted[nscripted++] = (typeof(scripted[0])){ frame, k, len };
+        if (!strcmp(name, "STICK_UP")) scripted[nscripted++] = (typeof(scripted[0])){ frame, S_STICK_UP, len };
+        if (!strcmp(name, "STICK_DOWN")) scripted[nscripted++] = (typeof(scripted[0])){ frame, S_STICK_DOWN, len };
     }
     fclose(f);
 }
@@ -61,7 +65,7 @@ static void load_scripted_input(void) {
 static mrb_value input_update(mrb_state *mrb, mrb_value self) {
     unsigned b = plat_buttons();
     tick++;
-    int forced[K_COUNT] = { 0 };
+    int forced[S_COUNT] = { 0 };
     for (int i = 0; i < nscripted; i++)
         if (tick >= scripted[i].frame && tick < scripted[i].frame + scripted[i].len) forced[scripted[i].key] = 1;
     for (int k = 0; k < K_COUNT; k++) {
@@ -71,6 +75,10 @@ static mrb_value input_update(mrb_state *mrb, mrb_value self) {
             held_frames[k] = 0;
         }
     }
+    int stick = plat_stick_y();
+    if (forced[S_STICK_UP]) stick = -127;
+    if (forced[S_STICK_DOWN]) stick = 127;
+    rgss_cg_scroll(stick);
     return mrb_nil_value();
 }
 

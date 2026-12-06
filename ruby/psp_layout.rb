@@ -31,6 +31,7 @@ def __rgss_install_psp_layout
   end
   __rgss_install_message_layout
   __rgss_install_field_layout
+  __rgss_install_picture_layout
   return unless defined?(Spriteset_Map) && defined?(Game_Player)
 
   Spriteset_Map.class_eval do
@@ -140,6 +141,23 @@ def __rgss_install_field_layout
       def create_background
         __psp_create_background
         @background_sprite.__field_layer = true if @background_sprite && !@background_sprite.disposed?
+      end
+    end
+  end
+end
+
+# Pictures (viewport2 in the default spritesets, on the map and in battle):
+# while one covers the whole game screen (a CG), the pictures are shown at the
+# device width instead of shrunk, and the analog stick scrolls them up and
+# down (see src/rgss/drawable.c).
+def __rgss_install_picture_layout
+  [defined?(Spriteset_Map) && Spriteset_Map, defined?(Spriteset_Battle) && Spriteset_Battle].each do |klass|
+    next unless klass
+    klass.class_eval do
+      alias_method :__psp_picture_create_viewports, :create_viewports
+      def create_viewports
+        __psp_picture_create_viewports
+        @viewport2.__picture_layer = true if @viewport2.is_a?(Viewport)
       end
     end
   end

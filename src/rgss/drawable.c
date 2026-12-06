@@ -3,7 +3,9 @@
 // Screen layout on the 480x272 device screen (games draw on e.g. 640x480):
 // the map viewport (marked LAYER_MAP by ruby/psp_layout.rb) is drawn at full
 // size, scrolled so the player stays in view; planes follow it (fog etc.);
-// everything else (windows, pictures, menus, battles) is shrunk evenly to fit.
+// everything else (windows, pictures, menus, battles) is shrunk evenly to fit,
+// except a CG: a picture covering the whole game screen is shown at the
+// device width (top and bottom cut off) and scrolled with the analog stick.
 #include "rgss.h"
 
 #include <stdio.h>
@@ -156,6 +158,52 @@ static int popup_transform(const RRect *r) {
     return 1;
 }
 
+// CG view. The game screen at the device width is taller than the device:
+// cg_scroll (device pixels) is how far down it is scrolled.
+static float cg_scroll;
+static int cg_shown;         // a CG was drawn zoomed in the last rendered frame
+static int cg_hidden_frames; // Input.updates since one was last shown
+
+static float cg_scale(void) {
+    float s = (float)PLAT_SCREEN_W / plat_game_w;
+    return s > 1 ? 1 : s;
+}
+
+static float cg_max_scroll(void) {
+    float m = plat_game_h * cg_scale() - PLAT_SCREEN_H;
+    return m > 0 ? m : 0;
+}
+
+void rgss_cg_scroll(int stick_y) {
+    if (!cg_shown) {
+        // Gone for a while (not just swapped for the next one): the next CG
+        // starts at the top again.
+        if (++cg_hidden_frames > 30) cg_scroll = 0;
+        return;
+    }
+    cg_hidden_frames = 0;
+    cg_scroll += stick_y * (5.0f / 127); // up to 5 device pixels per frame
+    if (cg_scroll < 0) cg_scroll = 0;
+    if (cg_scroll > cg_max_scroll()) cg_scroll = cg_max_scroll();
+}
+
+// Is one of the pictures in `vp` a CG (covers the whole game screen)?
+static int has_cg(Viewport *vp) {
+    for (Drawable *d = all; d; d = d->next) {
+        RRect r;
+        if (d->viewport == vp && d->bounds && d->bounds(d, &r) &&
+            r.x <= 0 && r.y <= 0 && r.x + r.width >= plat_game_w && r.y + r.height >= plat_game_h)
+            return 1;
+    }
+    return 0;
+}
+
+static void cg_transform(void) {
+    float s = cg_scale();
+    if (cg_scroll > cg_max_scroll()) cg_scroll = cg_max_scroll();
+    set_transform(s, (PLAT_SCREEN_W - plat_game_w * s) / 2, -(float)(int)cg_scroll);
+}
+
 void rgss_visible_area(RRect *out) {
     int x0 = (int)((0 - cur_x) / cur_scale) - 1, y0 = (int)((0 - cur_y) / cur_scale) - 1;
     int x1 = (int)((PLAT_SCREEN_W - cur_x) / cur_scale) + 2, y1 = (int)((PLAT_SCREEN_H - cur_y) / cur_scale) + 2;
@@ -191,7 +239,7 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
     if (vp == NULL) {
         // Top level: each object gets its layout transform (children of a
         // viewport inherit the viewport's).
-        int map_active = 0;
+        int map_active = 0, cg = 0;
         for (i = 0; i < n; i++)
             if (order[i]->layer == LAYER_MAP) map_active = 1;
         for (i = 0; i < n; i++) {
@@ -199,6 +247,7 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
             if (map_active && (layer == LAYER_MAP || layer == LAYER_PLANE)) map_transform();
             else if (layer == LAYER_MESSAGE) message_transform();
             else if (layer == LAYER_FIELD) field_transform();
+            else if (layer == LAYER_PICTURE && has_cg((Viewport *)order[i])) { cg = 1; cg_transform(); }
             else {
                 RRect r;
                 Drawable *d = order[i];
@@ -207,6 +256,7 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
             }
             draw_one(mrb, order[i], off_x, off_y);
         }
+        cg_shown = cg;
     } else {
         for (i = 0; i < n; i++) draw_one(mrb, order[i], off_x, off_y);
     }

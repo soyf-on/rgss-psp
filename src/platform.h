@@ -92,6 +92,9 @@ int plat_running(void);
 // Reads input; call once per frame before plat_buttons().
 void plat_poll(void);
 unsigned plat_buttons(void);
+// Analog stick, vertical: -127 (up) .. 127 (down), 0 when near the centre.
+// On desktop the I / K keys stand in for it.
+int plat_stick_y(void);
 
 // Frame structure: begin (clears to colour), draw calls, end (shows the frame
 // and waits for the next 1/60 s tick).

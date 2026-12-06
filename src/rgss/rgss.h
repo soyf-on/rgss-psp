@@ -98,7 +98,9 @@ struct Drawable {
     // full size around the player); LAYER_PLANE = a plane, which follows the
     // map when there is one (fog, parallax); LAYER_MESSAGE = message box and
     // its name/choice windows (full device width); LAYER_FIELD = battlefield
-    // and menu backgrounds (cover the screen); 0 = everything else (shrunk).
+    // and menu backgrounds (cover the screen); LAYER_PICTURE = the pictures
+    // viewport (zoomed to the device width while a CG covers the screen,
+    // scrolled with the analog stick); 0 = everything else (shrunk).
     unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
@@ -118,7 +120,11 @@ extern int rgss_drawprof_on;
 void rgss_drawprof_report(void);
 void drawable_unlink(Drawable *d);
 
-enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3, LAYER_FIELD = 4 };
+enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3, LAYER_FIELD = 4, LAYER_PICTURE = 5 };
+
+// CG view: called once per Input.update with the stick (-127..127) to scroll
+// a zoomed CG up and down.
+void rgss_cg_scroll(int stick_y);
 
 // LAYER_FIELD (battlefield, menu backgrounds): the game screen scaled to
 // cover the whole device screen, centred, top and bottom cut off. Gives that

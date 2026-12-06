@@ -25,6 +25,7 @@ static SDL_Window *window;
 static SDL_Renderer *renderer;
 static int running = 1;
 static unsigned buttons;
+static int stick_y;
 static Uint64 next_frame;
 static SDL_Texture *device; // render target: the PSP screen
 int plat_game_w = 544, plat_game_h = 416; // RGSS3's default
@@ -155,9 +156,11 @@ void plat_poll(void) {
     buttons = 0;
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
         if (keys[map[i].key]) buttons |= map[i].plat;
+    stick_y = (keys[SDL_SCANCODE_K] ? 127 : 0) - (keys[SDL_SCANCODE_I] ? 127 : 0);
 }
 
 unsigned plat_buttons(void) { return buttons; }
+int plat_stick_y(void) { return stick_y; }
 
 void plat_begin_frame(unsigned c) {
     SDL_SetRenderTarget(renderer, device);
