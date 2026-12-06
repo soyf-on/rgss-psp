@@ -135,13 +135,59 @@ void plat_log_unlock(void) {
 // opened at all.
 static char log_path[300];
 
-static int log_write(void *cookie, const char *buf, int n) {
-    (void)cookie;
+// Writes go to a buffer that a low-priority thread appends to the file:
+// opening, writing and closing a file on the memory stick for each line took
+// tens of ms each, in the middle of frames (the log's every-5-seconds report
+// was a regular hitch). plat_log_commit writes everything out at once.
+#define LOG_BUF (32 * 1024)
+static char log_buf[LOG_BUF];
+static volatile int log_len;
+static SceUID log_buf_lock = -1, log_wake = -1;
+
+static void log_append_file(const char *buf, int n) {
     SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
     if (fd >= 0) {
         sceIoWrite(fd, buf, n);
         sceIoClose(fd);
     }
+}
+
+// Writes out what's buffered (any thread).
+static void log_drain(void) {
+    static char out[LOG_BUF];
+    if (log_buf_lock < 0) return;
+    sceKernelWaitSema(log_buf_lock, 1, NULL);
+    int n = log_len;
+    memcpy(out, log_buf, (size_t)n);
+    log_len = 0;
+    sceKernelSignalSema(log_buf_lock, 1);
+    if (n > 0) log_append_file(out, n);
+}
+
+static int log_thread(SceSize args, void *argp) {
+    for (;;) {
+        sceKernelWaitSema(log_wake, 1, NULL);
+        log_drain();
+    }
+    return 0;
+}
+
+static int log_write(void *cookie, const char *buf, int n) {
+    (void)cookie;
+    if (log_buf_lock < 0) { // (before the thread exists)
+        log_append_file(buf, n);
+        return n;
+    }
+    for (int done = 0; done < n;) {
+        sceKernelWaitSema(log_buf_lock, 1, NULL);
+        int room = LOG_BUF - log_len, k = n - done < room ? n - done : room;
+        memcpy(log_buf + log_len, buf + done, (size_t)k);
+        log_len += k;
+        sceKernelSignalSema(log_buf_lock, 1);
+        done += k;
+        if (done < n) log_drain(); // (full: write out here)
+    }
+    sceKernelSignalSema(log_wake, 1);
     return n;
 }
 
@@ -151,6 +197,10 @@ static void log_open(void) {
     snprintf(log_path, sizeof log_path, "%s/rgss_log.txt", cwd);
     SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); // start empty
     if (fd >= 0) sceIoClose(fd);
+    log_buf_lock = sceKernelCreateSema("logbuf", 0, 1, 1, NULL);
+    log_wake = sceKernelCreateSema("logwake", 0, 0, 1, NULL);
+    SceUID th = sceKernelCreateThread("logwrite", log_thread, 0x30, 0x1000, PSP_THREAD_ATTR_USER, NULL);
+    if (th >= 0) sceKernelStartThread(th, 0, NULL);
     FILE *f = funopen(NULL, NULL, log_write, NULL, NULL);
     if (f) {
         setvbuf(f, NULL, _IOLBF, 0);
@@ -159,7 +209,7 @@ static void log_open(void) {
     }
 }
 
-static void log_commit_locked(void) { fflush(stdout); }
+static void log_commit_locked(void) { fflush(stdout); log_drain(); }
 
 void plat_log_commit(void) {
     plat_log_lock();

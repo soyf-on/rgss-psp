@@ -70,8 +70,7 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
         skip_total = 0;
         rgss_drawprof_report();
         { extern void rgss_audio_report(void); rgss_audio_report(); }
-        plat_report_memory();
-        plat_log_commit();
+        plat_report_memory(); // (the log is written out by a background thread on the PSP)
         sum_script = sum_draw = sum_end = max_total = 0;
         stat_frames = stat_slow = 0;
         plat_draw_count = 0;
@@ -201,7 +200,9 @@ static void render_frame(mrb_state *mrb) {
     if (plat_trace && frame_count % 30 == 0) plat_trace_line("frame %d", frame_count);
     render_frame_with(mrb, 0);
     rgss_audio_update();
-    if (frame_count % 60 == 0) rgss_free_memory(mrb, 0); // once a second: stay under budget
+    // every 5 seconds: stay under budget (walking all cached images takes a
+    // while on the PSP; an image that doesn't fit frees memory at once anyway)
+    if (frame_count % 300 == 150) rgss_free_memory(mrb, 0);
 }
 
 int rgss_frame_count(void) { return frame_count; }

@@ -58,7 +58,7 @@ int rgss_free_memory(mrb_state *mrb, int force) {
     if (!force && (b == 0 || memory_used() < b)) return 0;
     long before = memory_used();
     // (periodic: not again until memory has grown since a check that found nothing)
-    if (!force && fruitless_at && before < fruitless_at + 256 * 1024) return 0;
+    if (!force && fruitless_at && before < fruitless_at + 1024 * 1024) return 0;
     rgss_bitmap_recent_clear();
     rgss_mark_all(mrb);
     mrb_value n = mrb_funcall(mrb, mrb_top_self(mrb), "__rgss_free_cache", 0);
