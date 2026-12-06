@@ -869,7 +869,14 @@ RUBY
       it.setup(@list, @event.id) unless it.running?
       it.update
     end
+
+    # the rest of update, after __rgss_event_update returned the interpreter
+    def __rgss_run_interpreter
+      @interpreter.setup(@list, @event.id) unless @interpreter.running?
+      @interpreter.update
+    end
   end
+  __rgss_note_original(Game_Event, :update, "ev_wrapper")
 end
 
 __rgss_speedup(<<'RUBY') do
@@ -884,7 +891,15 @@ RUBY
       i = 0
       n = evs.size
       while i < n
-        evs[i].update
+        # natively as far as possible (__rgss_update_events), from Ruby where needed
+        r = __rgss_update_events(evs, i)
+        i = r >> 1
+        break if i >= n
+        if r & 1 == 1
+          evs[i].__rgss_run_interpreter
+        else
+          evs[i].update
+        end
         i += 1
       end
       @common_events.each {|event| event.update }

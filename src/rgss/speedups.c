@@ -128,6 +128,7 @@ enum {
     O_GP_DASH, O_GP_DASH_8DIR, O_SW_GET, O_GM_DISABLE_DASH, O_MAP_DISABLE_DASH, O_GP_VEHICLE, O_GM_VEHICLE,
     // Game_Event#update (default), Game_Character#update (the symbol script's), check_event_trigger_auto
     O_GE_UPDATE, O_GC_UPDATE_SYM, O_CETA,
+    O_EV_WRAPPER, // Game_Event#update as ruby/speedups.rb makes it (__rgss_event_update + interpreter)
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -150,6 +151,7 @@ static const char *const slot_names[O_COUNT] = {
     "reaction_distance", "stealth?",
     "gp_dash", "gp_dash_8dir", "switches_get", "disable_dash?", "map_disable_dashing", "gp_vehicle", "gm_vehicle",
     "ge_update", "gc_update_sym", "check_event_trigger_auto",
+    "ev_wrapper",
 };
 static mrb_method_t orig[O_COUNT];
 static uint32_t notes_gen; // bumped when an original is recorded (cached answers depend on them)
@@ -1458,6 +1460,25 @@ static mrb_value event_update_m(mrb_state *mrb, mrb_value self) {
     return IVGET(mrb, self, sym_interpreter_iv);
 }
 
+// __rgss_update_events(events, i): updates events[i], events[i+1], ... (the
+// array Game_Map#update_events loops over) in order, natively, as far as it
+// can: returns 2*j+1 when events[j] was updated except its interpreter (for
+// Ruby to run: a Fiber), 2*j when events[j] must be updated from Ruby (its
+// update isn't the usual one), 2*n when all are done.
+static mrb_value update_events_m(mrb_state *mrb, mrb_value self) {
+    mrb_value list;
+    mrb_int i;
+    mrb_get_args(mrb, "Ai", &list, &i);
+    for (; i < RARRAY_LEN(list); i++) {
+        mrb_value ev = RARRAY_PTR(list)[i];
+        if (mrb_immediate_p(ev) || !is_original(mrb, ev, O_EV_WRAPPER)) return mrb_int_value(mrb, 2 * i);
+        mrb_value it = event_update_m(mrb, ev);
+        if (mrb_symbol_p(it)) return mrb_int_value(mrb, 2 * i); // (slow: from Ruby)
+        if (mrb_test(it)) return mrb_int_value(mrb, 2 * i + 1);
+    }
+    return mrb_int_value(mrb, 2 * i);
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -1605,6 +1626,7 @@ void rgss_init_speedups(mrb_state *mrb) {
         "reaction_distance", "stealth?",
         "dash?", "dash?", "[]", "disable_dash?", "disable_dashing", "vehicle", "vehicle",
         "update", "update", "check_event_trigger_auto",
+        "update",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -1676,4 +1698,5 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_events_at", events_at, MRB_ARGS_REQ(4));
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, k, "__rgss_event_update", event_update_m, MRB_ARGS_NONE());
+    mrb_define_method(mrb, k, "__rgss_update_events", update_events_m, MRB_ARGS_REQ(2));
 }
