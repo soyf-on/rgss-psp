@@ -589,7 +589,9 @@ static mrb_value sprite_x(mrb_state *mrb, mrb_value self, int field, mrb_sym get
     struct RClass *c = mrb_class(mrb, self), *k = c;
     if (!MEMO_HIT(mm, k)) {
         mrb_method_t m = mrb_method_search_vm(mrb, &c, getter);
-        MEMO_SET(mm, k, !MRB_METHOD_UNDEF_P(m) && !MRB_METHOD_FUNC_P(m) && resolve(m) && MRB_PROC_CFUNC_P(resolve(m)) &&
+        // (the engine's reader: a C function defined on Sprite itself)
+        MEMO_SET(mm, k, !MRB_METHOD_UNDEF_P(m) &&
+                            (MRB_METHOD_FUNC_P(m) || (resolve(m) && MRB_PROC_CFUNC_P(resolve(m)))) &&
                             c == mrb_class_get(mrb, "Sprite"));
     }
     if (mm->r && rgss_sprite_get(mrb, self, field, &v)) return mrb_int_value(mrb, v);
