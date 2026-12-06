@@ -152,6 +152,7 @@ static const char *const slot_names[O_COUNT] = {
     "ge_update", "gc_update_sym", "check_event_trigger_auto",
 };
 static mrb_method_t orig[O_COUNT];
+static uint32_t notes_gen; // bumped when an original is recorded (cached answers depend on them)
 static mrb_bool have[O_COUNT];
 static mrb_sym orig_mid[O_COUNT]; // the method's name
 
@@ -186,6 +187,7 @@ static mrb_value note_original(mrb_state *mrb, mrb_value self) {
         orig[i] = m;
         orig_mid[i] = name;
         have[i] = TRUE;
+        notes_gen++;
         return mrb_true_value();
     }
     mrb_raisef(mrb, E_ARGUMENT_ERROR, "unknown speedup slot %s", slot);
@@ -266,7 +268,7 @@ static mrb_bool graphics_size(mrb_state *mrb, int slot, mrb_int *out) {
 // instead of on every call: the answers only depend on those.
 typedef struct {
     struct RClass *gmc, *mapc;
-    uint32_t gen;
+    uint32_t gen, notes;
     mrb_bool valid;
     mrb_bool ok[2];      // adjust_x/y + loop_horizontal?/vertical? + scroll_type
     mrb_bool ok_loop[2]; // + width/height (both), screen_tile_x/y, Graphics.width/height
@@ -278,7 +280,7 @@ static mrb_bool map_ctx(mrb_state *mrb, mrb_value gm, mrb_value *map) {
     *map = IVGET(mrb, gm, sym_map);
     if (mrb_immediate_p(*map)) return FALSE;
     struct RClass *gmc = mrb_class(mrb, gm), *mapc = mrb_class(mrb, *map);
-    if (!mctx.valid || mctx.gmc != gmc || mctx.mapc != mapc || mctx.gen != mrb_method_gen) {
+    if (!mctx.valid || mctx.gmc != gmc || mctx.mapc != mapc || mctx.gen != mrb_method_gen || mctx.notes != notes_gen) {
         mrb_int g;
         for (int v = 0; v < 2; v++) {
             mctx.ok[v] = is_original(mrb, gm, v ? O_ADJ_Y : O_ADJ_X) && is_original(mrb, gm, v ? O_LOOP_V : O_LOOP_H) &&
@@ -290,6 +292,7 @@ static mrb_bool map_ctx(mrb_state *mrb, mrb_value gm, mrb_value *map) {
         mctx.gmc = gmc;
         mctx.mapc = mapc;
         mctx.gen = mrb_method_gen;
+        mctx.notes = notes_gen;
         mctx.valid = TRUE;
     }
     return TRUE;
@@ -656,18 +659,31 @@ static mrb_value sc_update(mrb_state *mrb, mrb_value self) {
     clear_class_array(mrb, sb, sym_ani_checker, &h1);
     clear_class_array(mrb, sb, sym_ani_spr_checker, &h2);
 
-    // A character far off the screen (beyond 14 x 10 tiles from its center;
-    // the screen is 15 x 8.5 tiles) with no animation or balloon on its sprite
-    // can't be seen: its picture, position and look aren't worth working out
-    // (~100 such sprites per frame on big maps). It's fully updated again
-    // before it can come into view. New animations/balloons still start below.
+    // A character whose picture is well outside the part of the map the PSP
+    // shows (the 480x272 camera around the player, plus 2 tiles: the camera
+    // is from the last frame), not jumping, its sprite not zoomed/rotated and
+    // with no animation or balloon on it, can't be seen: its picture,
+    // position and look aren't worth working out (~100 such sprites per frame
+    // on big maps). It's fully updated again before it can come into view.
+    // New animations/balloons still start below.
     mrb_value bd = IVGET(mrb, self, sym_balloon_duration);
     mrb_value ch = IVGET(mrb, self, sym_character);
     mrb_bool far = FALSE;
     if (mrb_nil_p(IVGET(mrb, self, sym_animation)) && mrb_integer_p(bd) && mrb_integer(bd) <= 0 &&
-        !mrb_test(IVGET(mrb, self, sym_balloon_sprite)) && !mrb_immediate_p(ch)) {
-        mrb_bool near;
-        if (near_fast(mrb, ch, mrb_fixnum_value(14), mrb_fixnum_value(10), &near)) far = !near;
+        !mrb_test(IVGET(mrb, self, sym_balloon_sprite)) && !mrb_immediate_p(ch) && rgss_sprite_untransformed(mrb, self)) {
+        mrb_value cw = IVGET(mrb, self, sym_cw), chh = IVGET(mrb, self, sym_ch), jc = IVGET(mrb, ch, sym_jump_count);
+        mrb_value gm = GVGET(mrb, sym_game_map);
+        Num rx, ry, ax, ay;
+        if (mrb_integer_p(cw) && mrb_integer_p(chh) && mrb_integer_p(jc) && mrb_integer(jc) == 0 &&
+            iv_num(mrb, ch, sym_real_x, &rx) && iv_num(mrb, ch, sym_real_y, &ry) && adjust(mrb, gm, rx, 0, &ax) &&
+            adjust(mrb, gm, ry, 1, &ay)) {
+            // the picture: cw x ch, its bottom center at the character's screen position
+            float sx = ax.f * 32 + 16, sy = ay.f * 32 + 32, hw = mrb_integer(cw) / 2.0f, h = (float)mrb_integer(chh);
+            int cx, cy, cwid, chei;
+            rgss_camera_rect(&cx, &cy, &cwid, &chei);
+            const float m = 64;
+            far = sx + hw + m < cx || sx - hw - m > cx + cwid || sy + m < cy || sy - h - m > cy + chei;
+        }
     }
     if (!far) {
 
@@ -828,12 +844,10 @@ static void char_update_animation(mrb_state *mrb, mrb_value self) {
 mrb_value rgss_cao_self_movement(mrb_state *mrb, mrb_value self); // (the symbol scripts' natives, below)
 mrb_value rgss_sym_self_movement(mrb_state *mrb, mrb_value self);
 
-static void char_update_stop(mrb_state *mrb, mrb_value self) {
+// The supers Game_Event#update_stop reaches must be the defaults too.
+static mrb_bool stop_chain_ok(mrb_state *mrb) {
     static struct RClass *ge, *gc;
     if (!ge) { ge = mrb_class_get(mrb, "Game_Event"); gc = mrb_class_get(mrb, "Game_Character"); }
-    int level = is_original(mrb, self, O_GE_UPDATE_STOP) ? 3 : is_original(mrb, self, O_GC_UPDATE_STOP) ? 2
-              : is_original(mrb, self, O_GCB_UPDATE_STOP) ? 1 : 0;
-    // the supers reached from each level must be the defaults too
     static Memo chain;
     if (!MEMO_HIT(&chain, ge)) {
         struct RClass *c1 = ge->super, *c2 = gc->super;
@@ -842,6 +856,13 @@ static void char_update_stop(mrb_state *mrb, mrb_value self) {
                                  same_method(mrb_method_search_vm(mrb, &c1, us), orig[O_GC_UPDATE_STOP]) &&
                                  same_method(mrb_method_search_vm(mrb, &c2, us), orig[O_GCB_UPDATE_STOP]));
     }
+    return chain.r;
+}
+
+static void char_update_stop(mrb_state *mrb, mrb_value self) {
+    int level = is_original(mrb, self, O_GE_UPDATE_STOP) ? 3 : is_original(mrb, self, O_GC_UPDATE_STOP) ? 2
+              : is_original(mrb, self, O_GCB_UPDATE_STOP) ? 1 : 0;
+    struct { mrb_bool r; } chain = { stop_chain_ok(mrb) };
     Num sc;
     if (level == 0 || (level >= 2 && !chain.r) || !iv_num(mrb, self, sym_stop_count, &sc)) {
         mrb_funcall_argv(mrb, self, orig_mid[O_GCB_UPDATE_STOP], 0, NULL);
@@ -1290,34 +1311,140 @@ mrb_value rgss_sym_self_movement(mrb_state *mrb, mrb_value self) { return sym_se
 // and returns @interpreter, for the Ruby side (ruby/speedups.rb) to run --
 // a Fiber, which shouldn't be resumed from under a C function. Returns
 // :__rgss_slow, having done nothing, if any of that isn't the original.
-static mrb_value event_update_m(mrb_state *mrb, mrb_value self) {
-    static mrb_sym inner, sou, uso, start, slow, upd;
+
+// An event far off the screen and idle, whose whole update provably comes
+// down to `@stop_count += 1 unless @locked` (and its symbol opacity, which
+// depends on the distance): not moving or jumping, no move route, no
+// interpreter, not autorun, no step animation running, beyond 14 x 10 tiles
+// from the screen center (near_the_screen? looks at 12 x 8, so it can't move
+// by itself; its sprite isn't updated either) and, for an enemy symbol, too
+// far from the player to react. Big maps have dozens of these. Everything
+// the full update would call must be the original (checked here).
+
+// What an event's fast paths need to be original, worked out once per
+// (class, method change) instead of on every event every frame.
+typedef struct {
+    struct RClass *c;
+    uint32_t gen, notes;
+    mrb_bool valid;
+    mrb_bool update;     // __rgss_event_update can do the whole update
+    mrb_bool usr, uso;   // update_symbol_reaction / update_symbol_opacity are ours
+    mrb_bool far_sym, far_plain; // event_far_idle's method conditions (symbol / other events)
+} EvCtx;
+static EvCtx evc;
+
+static const EvCtx *ev_ctx(mrb_state *mrb, mrb_value self) {
+    struct RClass *c = mrb_class(mrb, self);
+    if (evc.valid && evc.c == c && evc.gen == mrb_method_gen && evc.notes == notes_gen) return &evc;
+    static mrb_sym inner, sou, uso, upd, near_m, usm_inner, movable;
     static struct RClass *ge;
-    static Memo chain;
     if (!inner) {
         inner = mrb_intern_lit(mrb, "_update_with_symbol");
         sou = mrb_intern_lit(mrb, "_symbol_opacity_update");
         uso = mrb_intern_lit(mrb, "update_symbol_opacity");
-        start = mrb_intern_lit(mrb, "start");
-        slow = mrb_intern_lit(mrb, "__rgss_slow");
         upd = mrb_intern_lit(mrb, "update");
+        near_m = mrb_intern_lit(mrb, "near_the_screen?");
+        usm_inner = mrb_intern_lit(mrb, "_update_self_movement_with_symbol");
+        movable = mrb_intern_lit(mrb, "self_movable?");
         ge = mrb_class_get(mrb, "Game_Event");
     }
-    if (!MEMO_HIT(&chain, ge)) { // `super` from Game_Event#update
-        struct RClass *c = ge->super;
-        MEMO_SET(&chain, ge, have[O_GC_UPDATE_SYM] && same_method(mrb_method_search_vm(mrb, &c, upd), orig[O_GC_UPDATE_SYM]));
+    struct RClass *gc = ge->super; // `super` from Game_Event#update
+    mrb_bool chain = have[O_GC_UPDATE_SYM] && same_method(mrb_method_search_vm(mrb, &gc, upd), orig[O_GC_UPDATE_SYM]);
+    evc.update = chain && is_method(mrb, self, inner, O_GE_UPDATE) && is_original(mrb, self, O_CETA) &&
+                 is_native(mrb, self, sou, gcb_update) && mrb_obj_is_kind_of(mrb, self, ge);
+    evc.usr = is_native(mrb, self, sym_usr_m, usr_m);
+    evc.uso = is_native(mrb, self, uso, uso_m);
+    mrb_bool base = evc.usr && evc.uso && is_original(mrb, self, O_JUMPING) &&
+                    (is_original(mrb, self, O_MOVING) || is_native(mrb, self, orig_mid[O_MOVING], moving_m)) &&
+                    is_original(mrb, self, O_DASH) && is_original(mrb, self, O_GCB_UPDATE_ANIM) &&
+                    is_original(mrb, self, O_GCB_ANIME_COUNT) && is_original(mrb, self, O_GE_UPDATE_STOP) &&
+                    stop_chain_ok(mrb) && is_native(mrb, self, near_m, near_the_screen) &&
+                    // real_move_speed is @move_speed for a character that doesn't dash (both versions)
+                    (is_original(mrb, self, O_RMS) || (is_original(mrb, self, O_RMS_8DIR) && is_method(mrb, self, sym_rms_inner, O_RMS)));
+    // update_self_movement: the symbol script's (needs near_the_screen? for a symbol; else the
+    // off-screen script's, whose self_movable? needs near_the_screen? without <uninhibited>)
+    mrb_bool sym_usm = is_native(mrb, self, sym_update_self_movement, rgss_sym_self_movement);
+    mrb_bool cao = sym_usm ? is_native(mrb, self, usm_inner, rgss_cao_self_movement)
+                           : is_native(mrb, self, sym_update_self_movement, rgss_cao_self_movement);
+    evc.far_sym = base && sym_usm;
+    evc.far_plain = base && cao && is_native(mrb, self, movable, self_movable_m);
+    evc.c = c;
+    evc.gen = mrb_method_gen;
+    evc.notes = notes_gen;
+    evc.valid = TRUE;
+    return &evc;
+}
+
+static mrb_bool event_far_idle(mrb_state *mrb, mrb_value self, const EvCtx *ctx) {
+    if (!mrb_nil_p(IVGET(mrb, self, sym_interpreter_iv)) || mrb_test(IVGET(mrb, self, sym_move_route_forcing)) ||
+        mrb_test(IVGET(mrb, self, sym_uninhibited)) || mrb_test(IVGET(mrb, self, sym_step_anime)))
+        return FALSE;
+    mrb_value trig = IVGET(mrb, self, sym_trigger);
+    if (!(mrb_nil_p(trig) || (mrb_integer_p(trig) && mrb_integer(trig) != 3))) return FALSE;
+    mrb_value x = IVGET(mrb, self, sym_x), y = IVGET(mrb, self, sym_y);
+    mrb_value rx = IVGET(mrb, self, sym_real_x), ry = IVGET(mrb, self, sym_real_y), jc = IVGET(mrb, self, sym_jump_count_iv);
+    if (!mrb_integer_p(x) || !mrb_integer_p(y) || !mrb_integer_p(rx) || !mrb_integer_p(ry) || !mrb_integer_p(jc) ||
+        mrb_integer(rx) != mrb_integer(x) || mrb_integer(ry) != mrb_integer(y) || mrb_integer(jc) != 0)
+        return FALSE; // (moving or jumping, or something unusual)
+    if (!mrb_equal(mrb, IVGET(mrb, self, sym_pattern), IVGET(mrb, self, sym_original_pattern))) return FALSE;
+    // the methods the full update goes through (checked once per class: ev_ctx)
+    if (!(mrb_test(IVGET(mrb, self, sym_symbol_encount)) ? ctx->far_sym : ctx->far_plain)) return FALSE;
+    Num ac, ms;
+    if (!iv_num(mrb, self, sym_anime_count, &ac) || !iv_num(mrb, self, sym_move_speed, &ms) || !ms.is_int) return FALSE;
+    if (num_lt(num_int(18 - ms.i * 2), ac)) return FALSE; // (would change the pattern this frame)
+    // far from the screen center (the camera, which can be away from the player)
+    mrb_value gm = GVGET(mrb, sym_game_map), map;
+    if (!map_ctx(mrb, gm, &map) || !mctx.ok[0] || !mctx.ok[1]) return FALSE;
+    mrb_value st = IVGET(mrb, map, sym_scroll_type);
+    if (!mrb_integer_p(st) || mrb_integer(st) != 0) return FALSE; // (looping maps: the full way)
+    Num dx, dy;
+    if (!iv_num(mrb, gm, sym_display_x, &dx) || !iv_num(mrb, gm, sym_display_y, &dy)) return FALSE;
+    mrb_float ax = (mrb_float)mrb_integer(x) - dx.f - (mrb_float)(plat_game_w / 2 / 32);
+    mrb_float ay = (mrb_float)mrb_integer(y) - dy.f - (mrb_float)(plat_game_h / 2 / 32);
+    if (ax >= -14 && ax <= 14 && ay >= -10 && ay <= 10) return FALSE;
+    // an enemy symbol: not chasing, and out of its reaction distance
+    if (mrb_test(IVGET(mrb, self, sym_symbol_encount))) {
+        if (mrb_test(IVGET(mrb, self, sym_forming))) return FALSE;
+        mrb_value pl = GVGET(mrb, sym_game_player);
+        if (!is_original(mrb, pl, A_X) || !is_original(mrb, pl, A_Y)) return FALSE;
+        mrb_value px = IVGET(mrb, pl, sym_x), py = IVGET(mrb, pl, sym_y);
+        mrb_value r1 = IVGET(mrb, self, sym_rdist), r2 = IVGET(mrb, self, sym_rdist_dash);
+        if (!mrb_integer_p(px) || !mrb_integer_p(py) || !mrb_integer_p(r1) || !mrb_integer_p(r2)) return FALSE;
+        mrb_int ddx = mrb_integer(x) - mrb_integer(px), ddy = mrb_integer(y) - mrb_integer(py);
+        mrb_int dist = (ddx < 0 ? -ddx : ddx) + (ddy < 0 ? -ddy : ddy);
+        mrb_int rmax = mrb_integer(r1) > mrb_integer(r2) + 1 ? mrb_integer(r1) : mrb_integer(r2) + 1;
+        if (dist <= rmax) return FALSE;
     }
-    if (!chain.r || !is_method(mrb, self, inner, O_GE_UPDATE) || !is_original(mrb, self, O_CETA) ||
-        !is_native(mrb, self, sou, gcb_update) || !mrb_obj_is_kind_of(mrb, self, ge))
-        return mrb_symbol_value(slow);
+    return TRUE;
+}
+
+static mrb_value event_update_m(mrb_state *mrb, mrb_value self) {
+    static mrb_sym uso, start, slow;
+    if (!uso) {
+        uso = mrb_intern_lit(mrb, "update_symbol_opacity");
+        start = mrb_intern_lit(mrb, "start");
+        slow = mrb_intern_lit(mrb, "__rgss_slow");
+    }
+    if (mrb_immediate_p(self)) return mrb_symbol_value(slow);
+    const EvCtx *ctx = ev_ctx(mrb, self);
+    if (!ctx->update) return mrb_symbol_value(slow);
+    if (event_far_idle(mrb, self, ctx)) {
+        if (!mrb_test(IVGET(mrb, self, sym_locked))) {
+            Num sc;
+            if (iv_num(mrb, self, sym_stop_count, &sc)) IVSET(mrb, self, sym_stop_count, num_value(mrb, num_add(sc, num_int(1))));
+            else mrb_funcall_argv(mrb, self, mrb_intern_lit(mrb, "update_stop"), 0, NULL); // (raises as Ruby would)
+        }
+        uso_m(mrb, self);
+        return mrb_nil_value(); // (no interpreter, not autorun)
+    }
     if (mrb_test(IVGET(mrb, self, sym_symbol_encount)) &&
         rb_le(mrb, IVGET(mrb, self, sym_wait_count), mrb_fixnum_value(0)) &&
         !mrb_test(IVGET(mrb, self, sym_move_route_forcing))) {
-        if (is_native(mrb, self, sym_usr_m, usr_m)) usr_fast(mrb, self);
+        if (ctx->usr) usr_fast(mrb, self);
         else mrb_funcall_argv(mrb, self, sym_usr_m, 0, NULL);
     }
     gcb_update(mrb, self);
-    if (is_native(mrb, self, uso, uso_m)) uso_m(mrb, self);
+    if (ctx->uso) uso_m(mrb, self);
     else mrb_funcall_argv(mrb, self, uso, 0, NULL);
     mrb_value trig = IVGET(mrb, self, sym_trigger);
     mrb_bool ok = TRUE;

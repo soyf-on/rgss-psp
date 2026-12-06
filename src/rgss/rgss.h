@@ -142,6 +142,9 @@ RRect *rgss_sprite_src_rect(mrb_state *mrb, mrb_value v);
 // Focus point (usually the player) in game screen coordinates; the full-size
 // map view is centred on it as far as the map allows.
 void rgss_set_camera(int x, int y);
+void rgss_camera_rect(int *x, int *y, int *w, int *h);
+// The sprite isn't zoomed, rotated or waved (its picture is its src_rect at x, y).
+int rgss_sprite_untransformed(mrb_state *mrb, mrb_value sprite);
 // Drawing transform for full-screen effects (brightness, frozen image): the
 // whole device screen, unscaled.
 void rgss_device_transform(void);

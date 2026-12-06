@@ -61,9 +61,15 @@ static void sprite_free(mrb_state *mrb, void *p) {
 
 static const struct mrb_data_type sprite_type = { "Sprite", sprite_free };
 
+int rgss_sprite_untransformed(mrb_state *mrb, mrb_value self) {
+    Sprite *s = mrb_data_check_get_ptr(mrb, self, &sprite_type);
+    return s && s->zoom_x == 1.0 && s->zoom_y == 1.0 && s->angle == 0 && s->wave_amp == 0;
+}
+
 // Like RGSS3, a disposed sprite's properties can still be read and set (games
 // rely on it, e.g. disposing one sprite through two variables); it just
 // isn't drawn any more.
+
 static Sprite *get_sprite(mrb_state *mrb, mrb_value self) {
     Sprite *s = mrb_data_get_ptr(mrb, self, &sprite_type);
     if (!s) mrb_raise(mrb, E_TYPE_ERROR, "uninitialized Sprite");
@@ -321,6 +327,15 @@ static void draw_sprite(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
 
     float dx = off_x + s->x + (cut_left - s->ox) * (float)s->zoom_x;
     float dy = off_y + s->y + (cut_top - s->oy) * (float)s->zoom_y;
+
+    // Entirely outside what the device shows: nothing to draw (characters
+    // off the map view are most of a big map's sprites).
+    if (s->angle == 0 && s->wave_amp == 0) {
+        RRect vis;
+        rgss_visible_area(&vis);
+        float w = src.width * (float)s->zoom_x, h = src.height * (float)s->zoom_y;
+        if (dx + w < vis.x || dy + h < vis.y || dx > vis.x + vis.width || dy > vis.y + vis.height) return;
+    }
 
     // Bush effect: the bottom bush_depth rows are drawn more transparent.
     int bush_from = src.height - s->bush_depth;

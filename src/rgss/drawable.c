@@ -74,6 +74,11 @@ void rgss_set_camera(int x, int y) {
     cam_y = plat_game_h > vh ? clamp_int(y - vh / 2, 0, plat_game_h - vh) : (plat_game_h - vh) / 2;
 }
 
+// The full-size map view on the device: x, y in game coordinates, and size.
+void rgss_camera_rect(int *x, int *y, int *w, int *h) {
+    *x = cam_x; *y = cam_y; *w = PLAT_SCREEN_W; *h = PLAT_SCREEN_H;
+}
+
 // The current transform, mirrored here so rgss_visible_area can invert it.
 static float cur_scale = 1, cur_x = 0, cur_y = 0;
 
