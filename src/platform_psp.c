@@ -83,6 +83,8 @@ struct PlatTexture {
     int dirty;
     unsigned long version; // bumped by plat_tex_dirty (global order)
     int swz;               // pixels in the GE's swizzled layout (see "Swizzling")
+    int vram;              // offset of its copy in VRAM, 0 = none (see "VRAM copies")
+    unsigned drawn_frame;  // last frame it was drawn
     int want_swz;          // queued for swizzling at the next frame start
     unsigned cpu_frame;    // last frame the CPU touched the pixels
 };
@@ -334,10 +336,12 @@ void plat_gpu_mark(int id) {
 unsigned long plat_gpu_mark_time(int id) { return gpu_marks[id & 255]; }
 
 static void swz_run_queue(void);
+static void vram_run(void);
 
 void plat_begin_frame(unsigned clear_argb) {
     finish_previous();
     swz_run_queue(); // (the GE is idle until sceGuStart below)
+    vram_run();
     in_frame = 1;
     plat_stage = "drawing";
     scePowerTick(PSP_POWER_TICK_ALL); // the game is running: no auto-sleep
@@ -646,9 +650,84 @@ static void swz_run_queue(void) { // (GE idle)
     }
 }
 
+// --- VRAM copies -------------------------------------------------------------
+// The GE reads VRAM over its own bus, much faster than main RAM (which the CPU
+// is using at the same time). The ~960 KB of VRAM after the two framebuffers
+// holds copies of swizzled textures drawn in the last frame, made at frame
+// start (GE idle); ones not drawn for a while make room. Any CPU access drops
+// the copy (cpu_access), so it never goes stale.
+#define VRAM_FIRST (2 * BUF_W * PLAT_SCREEN_H * 4)
+#define VRAM_END (2 * 1024 * 1024)
+#define VRAM_SLOTS 48
+#define VRAM_IDLE 30
+static struct { int off, size; PlatTexture *t; } vslots[VRAM_SLOTS];
+static int nvslots;
+static PlatTexture *vram_want[32];
+static int nvram_want;
+
+static void vram_drop(PlatTexture *t) {
+    if (!t->vram) return;
+    for (int i = 0; i < nvslots; i++)
+        if (vslots[i].t == t) { vslots[i] = vslots[--nvslots]; break; }
+    t->vram = 0;
+}
+
+static int vram_alloc(int size) { // first fit between the used blocks; 0 = no room
+    size = (size + 63) & ~63;
+    int at = VRAM_FIRST;
+    for (;;) {
+        int clash = -1;
+        for (int i = 0; i < nvslots; i++)
+            if (at < vslots[i].off + vslots[i].size && vslots[i].off < at + size) { clash = i; break; }
+        if (clash < 0) return at + size <= VRAM_END ? at : 0;
+        at = (vslots[clash].off + vslots[clash].size + 63) & ~63;
+        if (at + size > VRAM_END) return 0;
+    }
+}
+
+static void vram_note_drawn(PlatTexture *t) {
+    t->drawn_frame = plat_frames;
+    if (!t->vram && t->swz && nvram_want < 32 && tex_bytes(t) <= VRAM_END - VRAM_FIRST) {
+        for (int i = 0; i < nvram_want; i++) if (vram_want[i] == t) return;
+        vram_want[nvram_want++] = t;
+    }
+}
+
+static void vram_run(void) { // (GE idle)
+    long budget = 1024 * 1024; // bytes copied per frame
+    for (int w = 0; w < nvram_want && budget > 0; w++) {
+        PlatTexture *t = vram_want[w];
+        if (!t || t->vram || !t->swz) continue;
+        int size = tex_bytes(t), at = vram_alloc(size);
+        while (!at) { // make room: the longest-undrawn idle copy goes
+            int victim = -1;
+            for (int i = 0; i < nvslots; i++)
+                if (plat_frames - vslots[i].t->drawn_frame > VRAM_IDLE &&
+                    (victim < 0 || vslots[i].t->drawn_frame < vslots[victim].t->drawn_frame)) victim = i;
+            if (victim < 0) break;
+            vram_drop(vslots[victim].t);
+            at = vram_alloc(size);
+        }
+        if (!at || nvslots >= VRAM_SLOTS) continue;
+        memcpy((void *)(0x44000000 + at), tex_mem(t), (size_t)size); // (uncached mirror: straight to VRAM)
+        vslots[nvslots].off = at;
+        vslots[nvslots].size = (size + 63) & ~63;
+        vslots[nvslots].t = t;
+        nvslots++;
+        t->vram = at;
+        budget -= size;
+    }
+    nvram_want = 0;
+    sceGuTexFlush(); // (the GE's texture cache may hold the RAM copies' lines)
+}
+
+// Where the GE should read a texture from.
+static const void *tex_gpu(PlatTexture *t) { return t->vram ? (const void *)(0x04000000 + t->vram) : tex_mem(t); }
+
 // Before the CPU reads or writes the pixels.
 static void cpu_access(PlatTexture *t) {
     t->cpu_frame = plat_frames;
+    vram_drop(t);
     swz_unqueue(t);
     if (t->swz) {
         if (gpu_pending && !in_frame) sceGuSync(0, 0); // (the last frame may still be reading it)
@@ -724,6 +803,8 @@ static void free_deferred(void) {
 void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
     swz_unqueue(t);
+    vram_drop(t);
+    for (int i = 0; i < nvram_want; i++) if (vram_want[i] == t) vram_want[i] = NULL;
     tex_unlink(t);
     Deferred *d = malloc(sizeof *d);
     if (!d) { // can't queue it: only safe to free right away between frames
@@ -804,6 +885,7 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     }
 
     swz_consider(t);
+    vram_note_drawn(t);
     sceGuEnable(GU_TEXTURE_2D);
     sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, t->swz);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
@@ -843,7 +925,7 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
             int bx = t->px ? tx & ~3 : tx & ~7;
             int by = t->swz ? ty & ~7 : ty;
             int bpp = t->px ? 4 : 2;
-            const uint8_t *mem = tex_mem(t);
+            const uint8_t *mem = tex_gpu(t);
             const void *base = t->swz ? (const void *)(mem + (size_t)by * t->stride * bpp + (size_t)(bx * bpp / 16) * 128)
                                       : (const void *)(mem + ((size_t)by * t->stride + bx) * bpp);
             sceGuTexImage(0, 128, SLICE_H, t->stride, base);
@@ -892,11 +974,12 @@ void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alp
     }
     sceGuEnable(GU_TEXTURE_2D);
     swz_consider(t);
+    vram_note_drawn(t);
     sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, t->swz);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-    sceGuTexImage(0, 512, 512, t->stride, tex_mem(t));
+    sceGuTexImage(0, 512, 512, t->stride, tex_gpu(t));
     sceGuColor(((unsigned)alpha << 24) | 0xFFFFFF);
     set_blend(blend);
     // One GU_SPRITES draw per chunk of quads (2 vertices each).
