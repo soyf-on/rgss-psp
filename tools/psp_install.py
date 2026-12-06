@@ -14,6 +14,7 @@ import shutil
 import sys
 
 FOLDERS = ["Data", "Graphics", "Fonts", "Audio", "Movies", "System"]
+TOP_FILES = ["Graphics.rgp"]  # all pre-decoded images in one file (tools/rgipak.py)
 SKIP_EXT = {".dll", ".exe", ".src"}
 
 
@@ -33,6 +34,9 @@ def main():
     os.makedirs(dest, exist_ok=True)
     copied = skipped = renamed = 0
     jobs = [(eboot, os.path.join(dest, "EBOOT.PBP"))]
+    for f in TOP_FILES: # (single files next to the folders)
+        if os.path.isfile(os.path.join(game, f)):
+            jobs.append((os.path.join(game, f), os.path.join(dest, f)))
     for top in FOLDERS:
         src_top = os.path.join(game, top)
         if not os.path.isdir(src_top):

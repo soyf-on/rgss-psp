@@ -429,7 +429,78 @@ static unsigned long rd32(const unsigned char *p) { return rd16(p) | (unsigned l
 // Loads <name>.rgi next to the PNG if there is one. 0 ok, 1 none/unusable, 2 out of memory.
 // split of .rgi loads (diagnostics, in [slow] log lines): file reading, LZ4, texture allocation
 unsigned long rgss_rgi_read_us, rgss_rgi_lz4_us, rgss_rgi_alloc_us, rgss_rgi_bytes, rgss_load_free_us, rgss_load_frees,
-    rgss_find_us;
+    rgss_find_us, rgss_rgi_open_us, rgss_rgi_total_us;
+
+static int hexval(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// Graphics.rgp (tools/rgipak.py): all the .rgi files in one, opened once.
+// Its index is read on first use; names are the images' paths relative to
+// the game folder, lower case, UTF-8 (the PSP copy stores non-ASCII file
+// names %XX-encoded: decoded for the lookup).
+static FILE *rgp;
+static int rgp_tried, rgp_n;
+static struct RgpEntry { const char *name; unsigned long off, size; } *rgp_index;
+static char *rgp_names;
+
+static int rgp_cmp(const void *a, const void *b) {
+    return strcmp(((const struct RgpEntry *)a)->name, ((const struct RgpEntry *)b)->name);
+}
+
+static void rgp_open(void) {
+    rgp_tried = 1;
+    FILE *f = fopen("Graphics.rgp", "rb");
+    if (!f) return;
+    unsigned char h[12];
+    if (fread(h, 1, 12, f) != 12 || memcmp(h, "RGP1", 4)) { fclose(f); return; }
+    unsigned long n = rd32(h + 4), isz = rd32(h + 8);
+    unsigned char *ix = malloc(isz ? isz : 1);
+    struct RgpEntry *e = malloc((n ? n : 1) * sizeof *e);
+    char *names = malloc(isz ? isz : 1); // (names, each 0-terminated; shorter than the index)
+    if (!ix || !e || !names || fread(ix, 1, isz, f) != isz) { free(ix); free(e); free(names); fclose(f); return; }
+    unsigned long p = 0, q = 0;
+    for (unsigned long i = 0; i < n; i++) {
+        if (p + 10 > isz) { n = i; break; }
+        unsigned len = rd16(ix + p + 8);
+        if (p + 10 + len > isz) { n = i; break; }
+        e[i].off = rd32(ix + p);
+        e[i].size = rd32(ix + p + 4);
+        memcpy(names + q, ix + p + 10, len);
+        names[q + len] = '\0';
+        e[i].name = names + q;
+        q += len + 1;
+        p += 10 + len;
+    }
+    free(ix);
+    qsort(e, n, sizeof *e, rgp_cmp);
+    rgp = f;
+    rgp_index = e;
+    rgp_names = names;
+    rgp_n = (int)n;
+    printf("[file] Graphics.rgp: %d images\n", rgp_n);
+}
+
+// Positions `rgp` at the .rgi for this path's image; 0 if the archive hasn't it.
+static int rgp_seek(const char *rgi_path) {
+    if (!rgp_tried) rgp_open();
+    if (!rgp) return 0;
+    char key[520];
+    size_t k = 0;
+    for (const char *s = rgi_path; *s && k < sizeof key - 1; s++) {
+        int hi, lo;
+        if (s[0] == '%' && s[1] && s[2] && (hi = hexval(s[1])) >= 0 && (lo = hexval(s[2])) >= 0) {
+            key[k++] = (char)(hi * 16 + lo);
+            s += 2;
+        } else {
+            key[k++] = (char)tolower((unsigned char)*s);
+        }
+    }
+    key[k] = '\0';
+    struct RgpEntry probe = { key, 0, 0 };
+    struct RgpEntry *e = bsearch(&probe, rgp_index, (size_t)rgp_n, sizeof *rgp_index, rgp_cmp);
+    return e && fseek(rgp, (long)e->off, SEEK_SET) == 0;
+}
 
 static int load_rgi(const char *png_path, Bitmap *b) {
 #ifndef PSP
@@ -439,7 +510,10 @@ static int load_rgi(const char *png_path, Bitmap *b) {
     size_t n = strlen(png_path);
     if (n < 4 || n + 1 > sizeof path) return 1;
     snprintf(path, sizeof path, "%.*s.rgi", (int)(n - 4), png_path);
-    FILE *f = fopen(path, "rb");
+    unsigned long t_open = plat_time_us();
+    int shared = rgp_seek(path); // (from Graphics.rgp, else the image's own .rgi)
+    FILE *f = shared ? rgp : fopen(path, "rb");
+    rgss_rgi_open_us += plat_time_us() - t_open;
     if (!f) return 1;
     unsigned char h[20];
     int result = 1;
@@ -492,7 +566,8 @@ static int load_rgi(const char *png_path, Bitmap *b) {
     }
     if (tex) plat_tex_destroy(tex);
     free(comp);
-    fclose(f);
+    if (!shared) fclose(f);
+    rgss_rgi_total_us += plat_time_us() - t_open;
     return result;
 }
 

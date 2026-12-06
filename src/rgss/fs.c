@@ -50,6 +50,66 @@ static unsigned path_hash(const char *s) {
     return h;
 }
 
+// Asset folders' file lists, read once each: looking a name up in memory
+// (exact, %XX-encoded, or another case) instead of asking the memory stick
+// -- every image is asked for without its extension first, and that miss
+// used to read the whole folder looking for another case.
+#define DIR_INDEX 48
+static struct { char *dir; char **names; int n; } dir_index[DIR_INDEX];
+static int dir_index_n;
+
+static int dir_lookup(const char *path, char *buf, size_t bufsize, const char **result) {
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path) return 0;
+    size_t dlen = (size_t)(slash - path);
+    char dir[512];
+    if (dlen >= sizeof dir) return 0;
+    memcpy(dir, path, dlen);
+    dir[dlen] = '\0';
+    int k = -1;
+    for (int i = 0; i < dir_index_n; i++)
+        if (!strcmp(dir_index[i].dir, dir)) { k = i; break; }
+    if (k < 0) {
+        if (dir_index_n >= DIR_INDEX) return 0;
+        DIR *d = opendir(dir);
+        if (!d) return 0; // (a folder in another case, or missing: the slow way)
+        int cap = 64, n = 0;
+        char **names = malloc(cap * sizeof *names);
+        struct dirent *e;
+        while (names && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            if (n == cap) {
+                char **m = realloc(names, (cap *= 2) * sizeof *names);
+                if (!m) break;
+                names = m;
+            }
+            names[n++] = strdup(e->d_name);
+        }
+        closedir(d);
+        if (!names) return 0;
+        k = dir_index_n++;
+        dir_index[k].dir = strdup(dir);
+        dir_index[k].names = names;
+        dir_index[k].n = n;
+    }
+    const char *name = slash + 1;
+    char enc[512];
+    int has_enc = encode_path(name, enc, sizeof enc);
+    const char *match = NULL;
+    for (int i = 0; i < dir_index[k].n && !match; i++) // exact
+        if (!strcmp(dir_index[k].names[i], name) || (has_enc && !strcmp(dir_index[k].names[i], enc)))
+            match = dir_index[k].names[i];
+    for (int i = 0; i < dir_index[k].n && !match; i++) // another case
+        if (!strcasecmp(dir_index[k].names[i], name) || (has_enc && !strcasecmp(dir_index[k].names[i], enc)))
+            match = dir_index[k].names[i];
+    if (!match) { *result = NULL; return 1; }
+    if (!strcmp(match, name)) { *result = path; return 1; }
+    if (dlen + 1 + strlen(match) + 1 > bufsize) return 0;
+    snprintf(buf, bufsize, "%s/%s", dir, match);
+    *result = buf;
+    return 1;
+}
+
 const char *rgss_find_path(const char *path, char *buf, size_t bufsize) {
     if (strncasecmp(path, "Audio/", 6) != 0 && strncasecmp(path, "Graphics/", 9) != 0)
         return find_path_uncached(path, buf, bufsize);
@@ -66,7 +126,8 @@ const char *rgss_find_path(const char *path, char *buf, size_t bufsize) {
             return buf;
         }
     }
-    const char *r = find_path_uncached(path, buf, bufsize);
+    const char *r;
+    if (!dir_lookup(path, buf, bufsize, &r)) r = find_path_uncached(path, buf, bufsize);
     for (unsigned i = 0; i < PATH_CACHE / 2; i++) { // (stops caching when half full)
         unsigned k = (h + i) % PATH_CACHE;
         if (path_cache[k].key) continue;
