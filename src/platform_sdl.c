@@ -389,9 +389,9 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     }
 }
 
-void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
+void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend, int ox, int oy) {
     for (int i = 0; i < n; i++) {
-        PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx, q[i].dy, q[i].w, q[i].h, alpha, blend, 0 };
+        PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx + ox, q[i].dy + oy, q[i].w, q[i].h, alpha, blend, 0 };
         plat_draw_tex(t, &d);
     }
 }

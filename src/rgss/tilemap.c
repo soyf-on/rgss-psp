@@ -18,6 +18,26 @@
 #include <mruby/class.h>
 #include <mruby/variable.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+// What one pass drew last time, in order, relative to its top-left visible
+// tile: drawn again shifted by the scroll while nothing it depends on changed
+// (building it -- reading every visible tile of 3 layers and working out
+// autotile quarters -- was most of the map's drawing time on the PSP).
+typedef struct {
+    int valid;
+    int tx0, ty0, tx1, ty1, step, layers;
+    RTable *map, *flags;
+    unsigned map_ver, flags_ver;
+    void *sheets[9];
+    struct { int sheet, start, count; } items[64]; // sheet -1: shadow rects (start/count into shadows)
+    int nitems;
+    PlatQuad *quads;
+    int nq, cap;
+    struct { short x, y; } *shadows;
+    int ns, scap;
+} PassCache;
 
 typedef struct {
     Drawable lower; // z 0: everything except star tiles (plus shadows)
@@ -26,6 +46,7 @@ typedef struct {
     int anim;          // frames counted by #update (autotile animation)
     mrb_value bitmaps; // the @bitmaps Array (9 entries)
     RTable *map_data, *flags; // cached from @map_data / @flags
+    PassCache cache[2]; // lower, upper
 } Tilemap;
 
 #define TILE 32
@@ -89,11 +110,25 @@ static Bitmap *sheet_bitmap(mrb_state *mrb, Tilemap *t, int i) {
     return b && b->tex && rgss_bitmap_full(b) ? b : NULL;
 }
 
-static void flush_quads(mrb_state *mrb, Tilemap *t) {
+// The gathered quads, sheet by sheet, into the pass's cache.
+static void flush_quads(mrb_state *mrb, Tilemap *t, PassCache *c) {
     for (int i = 0; i < 9; i++) {
         if (!nquads[i]) continue;
-        Bitmap *b = sheet_bitmap(mrb, t, i);
-        if (b) plat_draw_batch(b->tex, quads[i], nquads[i], 255, PLAT_BLEND_NORMAL);
+        if (sheet_bitmap(mrb, t, i) && c->nitems < 64) {
+            if (c->nq + nquads[i] > c->cap) {
+                int cap = (c->nq + nquads[i]) * 2;
+                PlatQuad *q = realloc(c->quads, (size_t)cap * sizeof *q);
+                if (!q) { nquads[i] = 0; continue; }
+                c->quads = q;
+                c->cap = cap;
+            }
+            memcpy(c->quads + c->nq, quads[i], (size_t)nquads[i] * sizeof(PlatQuad));
+            c->items[c->nitems].sheet = i;
+            c->items[c->nitems].start = c->nq;
+            c->items[c->nitems].count = nquads[i];
+            c->nitems++;
+            c->nq += nquads[i];
+        }
         nquads[i] = 0;
     }
 }
@@ -145,6 +180,59 @@ static int is_star(Tilemap *t, int id) {
     return t->flags && id >= 0 && id < t->flags->xsize && (t->flags->data[id] & STAR_FLAG);
 }
 
+static void add_shadow(PassCache *c, int x, int y) {
+    if (c->ns == c->scap) {
+        int cap = c->scap ? c->scap * 2 : 256;
+        void *p = realloc(c->shadows, (size_t)cap * sizeof *c->shadows);
+        if (!p) return;
+        c->shadows = p;
+        c->scap = cap;
+    }
+    c->shadows[c->ns].x = (short)x;
+    c->shadows[c->ns].y = (short)y;
+    c->ns++;
+}
+
+// Builds a pass's draw list (positions relative to tile (tx0, ty0)).
+static void build_pass(mrb_state *mrb, Tilemap *t, PassCache *c, int upper, int tx0, int ty0, int tx1, int ty1) {
+    RTable *m = t->map_data;
+    int layers = m->zsize < 3 ? m->zsize : 3;
+    c->nitems = c->nq = c->ns = 0;
+    // map column/row of each visible tile, worked out once (wrapping on looping maps)
+    static int mxs[256], mys[256];
+    for (int tx = tx0; tx <= tx1; tx++) mxs[tx - tx0] = ((tx % m->xsize) + m->xsize) % m->xsize;
+    for (int ty = ty0; ty <= ty1; ty++) mys[ty - ty0] = ((ty % m->ysize) + m->ysize) % m->ysize;
+    for (int z = 0; z < layers; z++) {
+        for (int ty = ty0; ty <= ty1; ty++) {
+            int my = mys[ty - ty0];
+            for (int tx = tx0; tx <= tx1; tx++) {
+                int id = rtable_get(m, mxs[tx - tx0], my, z);
+                if (id == 0 || is_star(t, id) != upper) continue;
+                add_tile(t, id, (tx - tx0) * TILE, (ty - ty0) * TILE);
+            }
+        }
+        flush_quads(mrb, t, c);
+        // Shadows go between layer 1 and layer 2: half-transparent black quarters.
+        if (!upper && z == 1 && m->zsize > 3 && c->nitems < 64) {
+            int start = c->ns;
+            for (int ty = ty0; ty <= ty1; ty++) {
+                int my = mys[ty - ty0];
+                for (int tx = tx0; tx <= tx1; tx++) {
+                    int bits = rtable_get(m, mxs[tx - tx0], my, 3) & 0x0F;
+                    for (int q = 0; q < 4; q++)
+                        if (bits & (1 << q)) add_shadow(c, (tx - tx0) * TILE + (q % 2) * 16, (ty - ty0) * TILE + (q / 2) * 16);
+                }
+            }
+            if (c->ns > start) {
+                c->items[c->nitems].sheet = -1;
+                c->items[c->nitems].start = start;
+                c->items[c->nitems].count = c->ns - start;
+                c->nitems++;
+            }
+        }
+    }
+}
+
 // Draws one pass. upper=0: all non-star tiles + shadows; upper=1: star tiles.
 static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int upper) {
     rgss_stage("tilemap");
@@ -168,42 +256,35 @@ static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int uppe
     int tx0 = left >= 0 ? left / TILE : -((-left + TILE - 1) / TILE);
     int ty0 = top >= 0 ? top / TILE : -((-top + TILE - 1) / TILE);
     int tx1 = (left + area.width + TILE - 1) / TILE, ty1 = (top + area.height + TILE - 1) / TILE;
-    int layers = m->zsize < 3 ? m->zsize : 3;
-    // map column/row of each visible tile, worked out once (wrapping on
-    // looping maps; divisions are slow on the PSP)
-    static int mxs[256], mys[256];
     if (tx1 - tx0 >= 256) tx1 = tx0 + 255;
     if (ty1 - ty0 >= 256) ty1 = ty0 + 255;
-    for (int tx = tx0; tx <= tx1; tx++) mxs[tx - tx0] = ((tx % m->xsize) + m->xsize) % m->xsize;
-    for (int ty = ty0; ty <= ty1; ty++) mys[ty - ty0] = ((ty % m->ysize) + m->ysize) % m->ysize;
 
-    for (int z = 0; z < layers; z++) {
-        for (int ty = ty0; ty <= ty1; ty++) {
-            int my = mys[ty - ty0]; // wraps (looping maps)
-            int dy = off_y + ty * TILE - t->oy;
-            for (int tx = tx0; tx <= tx1; tx++) {
-                int mx = mxs[tx - tx0];
-                int id = rtable_get(m, mx, my, z);
-                if (id == 0 || is_star(t, id) != upper) continue;
-                add_tile(t, id, off_x + tx * TILE - t->ox, dy);
+    // rebuilt only when something it depends on changed
+    PassCache *c = &t->cache[upper];
+    void *sheets[9];
+    for (int i = 0; i < 9; i++) sheets[i] = sheet_bitmap(mrb, t, i);
+    int step = t->anim / ANIM_INTERVAL;
+    int layers = m->zsize;
+    if (!c->valid || c->tx0 != tx0 || c->ty0 != ty0 || c->tx1 != tx1 || c->ty1 != ty1 || c->step != step ||
+        c->layers != layers || c->map != m || c->map_ver != m->version || c->flags != t->flags ||
+        (t->flags && c->flags_ver != t->flags->version) || memcmp(c->sheets, sheets, sizeof sheets)) {
+        build_pass(mrb, t, c, upper, tx0, ty0, tx1, ty1);
+        c->valid = 1;
+        c->tx0 = tx0; c->ty0 = ty0; c->tx1 = tx1; c->ty1 = ty1; c->step = step; c->layers = layers;
+        c->map = m; c->map_ver = m->version;
+        c->flags = t->flags; c->flags_ver = t->flags ? t->flags->version : 0;
+        memcpy(c->sheets, sheets, sizeof sheets);
+    }
+    int bx = off_x + tx0 * TILE - t->ox, by = off_y + ty0 * TILE - t->oy;
+    for (int i = 0; i < c->nitems; i++) {
+        if (c->items[i].sheet < 0) {
+            for (int k = 0; k < c->items[i].count; k++) {
+                int j = c->items[i].start + k;
+                plat_fill_rect(bx + c->shadows[j].x, by + c->shadows[j].y, 16, 16, 0x80000000);
             }
-        }
-        flush_quads(mrb, t);
-
-        // Shadows go between layer 1 and layer 2: half-transparent black quarters.
-        if (!upper && z == 1 && m->zsize > 3) {
-            for (int ty = ty0; ty <= ty1; ty++) {
-                int my = mys[ty - ty0];
-                for (int tx = tx0; tx <= tx1; tx++) {
-                    int mx = mxs[tx - tx0];
-                    int bits = rtable_get(m, mx, my, 3) & 0x0F;
-                    if (!bits) continue;
-                    int dx = off_x + tx * TILE - t->ox, dy = off_y + ty * TILE - t->oy;
-                    for (int q = 0; q < 4; q++)
-                        if (bits & (1 << q))
-                            plat_fill_rect(dx + (q % 2) * 16, dy + (q / 2) * 16, 16, 16, 0x80000000);
-                }
-            }
+        } else {
+            Bitmap *b = sheets[c->items[i].sheet];
+            if (b) plat_draw_batch(b->tex, c->quads + c->items[i].start, c->items[i].count, 255, PLAT_BLEND_NORMAL, bx, by);
         }
     }
 }
@@ -232,6 +313,7 @@ static void tilemap_free(mrb_state *mrb, void *p) {
         drawable_unlink(&t->lower);
         drawable_unlink(&t->upper);
     }
+    for (int i = 0; i < 2; i++) { free(t->cache[i].quads); free(t->cache[i].shadows); }
     mrb_free(mrb, t);
 }
 

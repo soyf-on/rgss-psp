@@ -32,6 +32,7 @@ RTone *rgss_get_tone(mrb_state *mrb, mrb_value v);
 typedef struct {
     int dim, xsize, ysize, zsize;
     int16_t *data;
+    unsigned version; // bumped on every change (the tilemap caches what it built)
 } RTable;
 
 // Unwraps a Table (raises if `v` is something else; nil allowed if allow_nil).

@@ -874,13 +874,13 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
     set_blend(PLAT_BLEND_NORMAL);
 }
 
-void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend) {
+void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alpha, unsigned char blend, int ox, int oy) {
     if (n <= 0 || alpha == 0) return;
     if (!list_room(256 + n * 48)) return;
     plat_draw_count++;
     if (t->w > 512 || t->h > 512 || tf_scale != 1.0f) { // not bindable / scaled: fall back
         for (int i = 0; i < n; i++) {
-            PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx, q[i].dy, q[i].w, q[i].h, alpha, blend, 0 };
+            PlatDraw d = { q[i].sx, q[i].sy, q[i].w, q[i].h, q[i].dx + ox, q[i].dy + oy, q[i].w, q[i].h, alpha, blend, 0 };
             plat_draw_tex(t, &d);
         }
         return;
@@ -906,7 +906,7 @@ void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alp
         TexVertex *v = sceGuGetMemory(2 * m * sizeof(TexVertex));
         for (int i = 0; i < m; i++) {
             const PlatQuad *p = &q[base + i];
-            float x = p->dx + tf_x, y = p->dy + tf_y;
+            float x = p->dx + ox + tf_x, y = p->dy + oy + tf_y;
             v[2 * i] = (TexVertex){ p->sx, p->sy, x, y, 0 };
             v[2 * i + 1] = (TexVertex){ p->sx + p->w, p->sy + p->h, x + p->w, y + p->h, 0 };
         }

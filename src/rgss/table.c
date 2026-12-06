@@ -45,6 +45,7 @@ static void table_resize_to(mrb_state *mrb, Table *t, int dim, int x, int y, int
         mrb_free(mrb, t->data);
     }
     t->data = nd;
+    t->version++;
     t->dim = dim;
     t->xsize = x;
     t->ysize = y;
@@ -103,7 +104,7 @@ static mrb_value table_aset(mrb_state *mrb, mrb_value self) {
     if (argc != t->dim + 1) mrb_raisef(mrb, E_ARGUMENT_ERROR, "wrong number of arguments (%d for %d)", (int)argc, t->dim + 1);
     long i = table_index(t, argv, (int)argc - 1, mrb);
     mrb_value v = argv[argc - 1];
-    if (i >= 0) t->data[i] = (int16_t)mrb_as_int(mrb, v);
+    if (i >= 0) { t->data[i] = (int16_t)mrb_as_int(mrb, v); t->version++; }
     return v;
 }
 
@@ -137,6 +138,7 @@ static mrb_value table_load(mrb_state *mrb, mrb_value klass) {
     mrb_value obj = mrb_obj_value(mrb_data_object_alloc(mrb, mrb_class_ptr(klass), t, &table_type));
     table_resize_to(mrb, t, dim, x, y, z);
     memcpy(t->data, p + 20, (size_t)n * 2);
+    t->version++;
     return obj;
 }
 
@@ -148,6 +150,7 @@ static mrb_value table_copy(mrb_state *mrb, mrb_value self) {
     mrb_data_init(self, t, &table_type);
     table_resize_to(mrb, t, src->dim, src->xsize, src->ysize, src->zsize);
     memcpy(t->data, src->data, (size_t)src->xsize * src->ysize * src->zsize * sizeof(int16_t));
+    t->version++;
     return self;
 }
 
