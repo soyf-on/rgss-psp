@@ -261,12 +261,44 @@ static mrb_bool graphics_size(mrb_state *mrb, int slot, mrb_int *out) {
     return TRUE;
 }
 
+// What adjust_x/y (and near_the_screen?, screen_x/y) rely on being original,
+// checked once per (class of $game_map, class of its RPG::Map, method change)
+// instead of on every call: the answers only depend on those.
+typedef struct {
+    struct RClass *gmc, *mapc;
+    uint32_t gen;
+    mrb_bool valid;
+    mrb_bool ok[2];      // adjust_x/y + loop_horizontal?/vertical? + scroll_type
+    mrb_bool ok_loop[2]; // + width/height (both), screen_tile_x/y, Graphics.width/height
+} MapCtx;
+static MapCtx mctx;
+
+static mrb_bool map_ctx(mrb_state *mrb, mrb_value gm, mrb_value *map) {
+    if (mrb_immediate_p(gm)) return FALSE;
+    *map = IVGET(mrb, gm, sym_map);
+    if (mrb_immediate_p(*map)) return FALSE;
+    struct RClass *gmc = mrb_class(mrb, gm), *mapc = mrb_class(mrb, *map);
+    if (!mctx.valid || mctx.gmc != gmc || mctx.mapc != mapc || mctx.gen != mrb_method_gen) {
+        mrb_int g;
+        for (int v = 0; v < 2; v++) {
+            mctx.ok[v] = is_original(mrb, gm, v ? O_ADJ_Y : O_ADJ_X) && is_original(mrb, gm, v ? O_LOOP_V : O_LOOP_H) &&
+                         is_original(mrb, *map, O_MAP_SCROLL);
+            mctx.ok_loop[v] = mctx.ok[v] && is_original(mrb, gm, v ? O_GM_H : O_GM_W) &&
+                              is_original(mrb, *map, v ? O_MAP_H : O_MAP_W) && is_original(mrb, gm, v ? O_TILE_Y : O_TILE_X) &&
+                              graphics_size(mrb, v ? O_GFX_H : O_GFX_W, &g);
+        }
+        mctx.gmc = gmc;
+        mctx.mapc = mapc;
+        mctx.gen = mrb_method_gen;
+        mctx.valid = TRUE;
+    }
+    return TRUE;
+}
+
 // $game_map.adjust_x(x) / adjust_y(y), if everything it uses is original.
 static mrb_bool adjust(mrb_state *mrb, mrb_value gm, Num x, int vertical, Num *out) {
-    if (!is_original(mrb, gm, vertical ? O_ADJ_Y : O_ADJ_X) || !is_original(mrb, gm, vertical ? O_LOOP_V : O_LOOP_H))
-        return FALSE;
-    mrb_value map = IVGET(mrb, gm, sym_map);
-    if (!is_original(mrb, map, O_MAP_SCROLL)) return FALSE;
+    mrb_value map;
+    if (!map_ctx(mrb, gm, &map) || !mctx.ok[vertical]) return FALSE;
     mrb_value st = IVGET(mrb, map, sym_scroll_type);
     Num d;
     if (!mrb_integer_p(st) || !iv_num(mrb, gm, vertical ? sym_display_y : sym_display_x, &d)) return FALSE;
@@ -274,14 +306,9 @@ static mrb_bool adjust(mrb_state *mrb, mrb_value gm, Num x, int vertical, Num *o
     mrb_bool loop = vertical ? (s == 1 || s == 3) : (s == 2 || s == 3);
     if (loop) {
         // x < @display_x - (width - screen_tile_x) / 2  ?  x - @display_x + @map.width
-        int sz = vertical ? O_GM_H : O_GM_W, msz = vertical ? O_MAP_H : O_MAP_W;
-        mrb_int g;
         mrb_value mw = IVGET(mrb, map, vertical ? sym_height : sym_width);
-        if (!is_original(mrb, gm, sz) || !is_original(mrb, map, msz) || !mrb_integer_p(mw) ||
-            !is_original(mrb, gm, vertical ? O_TILE_Y : O_TILE_X) ||
-            !graphics_size(mrb, vertical ? O_GFX_H : O_GFX_W, &g))
-            return FALSE;
-        mrb_int tiles = int_div(g, 32);
+        if (!mctx.ok_loop[vertical] || !mrb_integer_p(mw)) return FALSE;
+        mrb_int tiles = int_div(vertical ? plat_game_h : plat_game_w, 32);
         Num thr = num_sub(d, num_int(int_div(mrb_integer(mw) - tiles, 2)));
         if (num_lt(x, thr)) {
             *out = num_add(num_sub(x, d), num_int(mrb_integer(mw)));
