@@ -82,6 +82,9 @@ struct PlatTexture {
     uint16_t *px16;   // 16-bit (5551) pixels
     int dirty;
     unsigned long version; // bumped by plat_tex_dirty (global order)
+    int swz;               // pixels in the GE's swizzled layout (see "Swizzling")
+    int want_swz;          // queued for swizzling at the next frame start
+    unsigned cpu_frame;    // last frame the CPU touched the pixels
 };
 
 static volatile int exited;
@@ -330,8 +333,11 @@ void plat_gpu_mark(int id) {
 }
 unsigned long plat_gpu_mark_time(int id) { return gpu_marks[id & 255]; }
 
+static void swz_run_queue(void);
+
 void plat_begin_frame(unsigned clear_argb) {
     finish_previous();
+    swz_run_queue(); // (the GE is idle until sceGuStart below)
     in_frame = 1;
     plat_stage = "drawing";
     scePowerTick(PSP_POWER_TICK_ALL); // the game is running: no auto-sleep
@@ -582,6 +588,74 @@ static void *tex_alloc(size_t size, PlatTexture *owner) {
     return p;
 }
 
+// --- Swizzling ----------------------------------------------------------------
+// The GE reads textures several times faster in its "swizzled" layout (blocks
+// of 16 bytes x 8 rows stored one after the other) than in plain rows, and on
+// the PSP drawing time is mostly texture reading (a full-screen layer cost
+// ~4.5 ms). Textures the CPU hasn't touched for a while are swizzled in place
+// at the start of a frame (the GE is idle then); any CPU access swaps them
+// back first (plat_tex_pixels*). Needs a height that's a multiple of 8.
+#define SWZ_IDLE_FRAMES 30
+#define SWZ_QUEUE 32
+static PlatTexture *swz_queue[SWZ_QUEUE];
+static int swz_queued;
+
+static void swizzle(PlatTexture *t, int to) {
+    int rb = t->stride * (t->px ? 4 : 2); // bytes per row (a multiple of 16)
+    uint8_t *mem = tex_mem(t);
+    uint8_t *tmp = malloc((size_t)rb * 8);
+    if (!tmp) return;
+    int blocks = rb / 16;
+    for (int r = 0; r < t->h / 8; r++) {
+        uint8_t *row = mem + (size_t)r * rb * 8;
+        memcpy(tmp, row, (size_t)rb * 8);
+        for (int b = 0; b < blocks; b++)
+            for (int j = 0; j < 8; j++) {
+                if (to) memcpy(row + (b * 8 + j) * 16, tmp + j * rb + b * 16, 16);
+                else memcpy(row + j * rb + b * 16, tmp + (b * 8 + j) * 16, 16);
+            }
+    }
+    free(tmp);
+    t->swz = to;
+    t->dirty = 1; // (written through the cache: push to RAM before the GE reads it)
+}
+
+static void swz_unqueue(PlatTexture *t) {
+    if (!t->want_swz) return;
+    for (int i = 0; i < swz_queued; i++)
+        if (swz_queue[i] == t) { swz_queue[i] = swz_queue[--swz_queued]; break; }
+    t->want_swz = 0;
+}
+
+// Drawn and idle: worth swizzling (done at the next frame start).
+static void swz_consider(PlatTexture *t) {
+    if (t->swz || t->want_swz || (t->h & 7) || swz_queued >= SWZ_QUEUE) return;
+    if (plat_frames - t->cpu_frame < SWZ_IDLE_FRAMES) return;
+    t->want_swz = 1;
+    swz_queue[swz_queued++] = t;
+}
+
+static void swz_run_queue(void) { // (GE idle)
+    long budget = 2 * 1024 * 1024; // bytes per frame (~a few ms of copying)
+    while (swz_queued > 0 && budget > 0) {
+        PlatTexture *t = swz_queue[--swz_queued];
+        t->want_swz = 0;
+        if (t->swz || plat_frames - t->cpu_frame < SWZ_IDLE_FRAMES) continue;
+        swizzle(t, 1);
+        budget -= tex_bytes(t);
+    }
+}
+
+// Before the CPU reads or writes the pixels.
+static void cpu_access(PlatTexture *t) {
+    t->cpu_frame = plat_frames;
+    swz_unqueue(t);
+    if (t->swz) {
+        if (gpu_pending && !in_frame) sceGuSync(0, 0); // (the last frame may still be reading it)
+        swizzle(t, 0);
+    }
+}
+
 PlatTexture *plat_tex_create16(int w, int h) {
     PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
@@ -605,6 +679,7 @@ PlatTexture *plat_tex_create16(int w, int h) {
 int plat_tex_is16(PlatTexture *t) { return t->px == NULL; }
 
 uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride) {
+    cpu_access(t);
     if (stride) *stride = t->stride;
     return t->px16;
 }
@@ -648,6 +723,7 @@ static void free_deferred(void) {
 
 void plat_tex_destroy(PlatTexture *t) {
     if (!t) return;
+    swz_unqueue(t);
     tex_unlink(t);
     Deferred *d = malloc(sizeof *d);
     if (!d) { // can't queue it: only safe to free right away between frames
@@ -666,6 +742,7 @@ void plat_collect(void) {
 }
 
 uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
+    cpu_access(t);
     if (!t->px) { // 16-bit: convert to 32-bit for CPU drawing
         uint32_t *px = tex_alloc((size_t)t->stride * t->h * 4, t);
         if (px) {
@@ -688,6 +765,7 @@ uint32_t *plat_tex_pixels(PlatTexture *t, int *stride) {
 static unsigned long tex_clock;
 
 void plat_tex_dirty(PlatTexture *t) {
+    t->cpu_frame = plat_frames;
     t->dirty = 1;
     t->version = ++tex_clock;
 }
@@ -725,8 +803,9 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
         t->dirty = 0;
     }
 
+    swz_consider(t);
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, 0);
+    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, t->swz);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuColor(((unsigned)d->alpha << 24) | 0xFFFFFF);
@@ -751,17 +830,24 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
         sceGuTexEnvColor(c);
         sceGuColor(((unsigned)tint_a << 24) | c);
     }
-    for (int y0 = 0; y0 < d->sh; y0 += SLICE_H) {
-        int sh = d->sh - y0 < SLICE_H ? d->sh - y0 : SLICE_H;
+    // (swizzled: a slice starts on a multiple of 8 rows, so up to 7 rows more)
+    int slice_h = t->swz ? SLICE_H - 8 : SLICE_H;
+    for (int y0 = 0; y0 < d->sh; y0 += slice_h) {
+        int sh = d->sh - y0 < slice_h ? d->sh - y0 : slice_h;
         float dy0 = ddy + y0 * scale_y, dy1 = dy0 + sh * scale_y;
         for (int x0 = 0; x0 < d->sw; x0 += SLICE_W) {
             int sw = d->sw - x0 < SLICE_W ? d->sw - x0 : SLICE_W;
             int tx = d->sx + x0, ty = d->sy + y0;
-            // Texture addresses must be 16-byte aligned (4 pixels at 32-bit, 8 at 16-bit).
+            // Texture addresses must be 16-byte aligned (4 pixels at 32-bit, 8 at 16-bit);
+            // swizzled ones must also start a block row (8 rows).
             int bx = t->px ? tx & ~3 : tx & ~7;
-            const void *base = t->px ? (const void *)(t->px + ty * t->stride + bx)
-                                     : (const void *)(t->px16 + ty * t->stride + bx);
+            int by = t->swz ? ty & ~7 : ty;
+            int bpp = t->px ? 4 : 2;
+            const uint8_t *mem = tex_mem(t);
+            const void *base = t->swz ? (const void *)(mem + (size_t)by * t->stride * bpp + (size_t)(bx * bpp / 16) * 128)
+                                      : (const void *)(mem + ((size_t)by * t->stride + bx) * bpp);
             sceGuTexImage(0, 128, SLICE_H, t->stride, base);
+            float vo = (float)(ty - by);
 
             float u0 = (float)(tx - bx), u1 = u0 + sw;
             float dx0, dx1;
@@ -776,8 +862,8 @@ void plat_draw_tex(PlatTexture *t, const PlatDraw *d) {
             }
 
             TexVertex *v = sceGuGetMemory(2 * sizeof(TexVertex));
-            v[0] = (TexVertex){ u0, 0, dx0, dy0, 0 };
-            v[1] = (TexVertex){ u1, (float)sh, dx1, dy1, 0 };
+            v[0] = (TexVertex){ u0, vo, dx0, dy0, 0 };
+            v[1] = (TexVertex){ u1, vo + sh, dx1, dy1, 0 };
             sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                            2, 0, v);
         }
@@ -805,7 +891,8 @@ void plat_draw_batch(PlatTexture *t, const PlatQuad *q, int n, unsigned char alp
         t->dirty = 0;
     }
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, 0);
+    swz_consider(t);
+    sceGuTexMode(t->px ? GU_PSM_8888 : GU_PSM_5551, 0, 0, t->swz);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
