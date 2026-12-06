@@ -83,6 +83,11 @@ int main(int argc, char **argv) {
     }
     mrb_define_method(mrb, mrb->kernel_module, "__log_write", kernel_log_write, MRB_ARGS_REQ(1));
     rgss_init(mrb);
+    // Screenshot test runs: a fixed random seed, so runs can be compared frame by frame
+    if (plat_deterministic) {
+        mrb_value seed = mrb_fixnum_value(12345);
+        mrb_funcall_argv(mrb, mrb_obj_value(mrb->kernel_module), mrb_intern_lit(mrb, "srand"), 1, &seed);
+    }
 
     // Developer option: run a Ruby file instead of the built-in main script.
     // Desktop: RGSS_RUN=path. Both platforms: a rgss_dev.rb in the game folder.
