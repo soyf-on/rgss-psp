@@ -1,0 +1,92 @@
+--- a/src/class.c
++++ b/src/class.c
+@@ -2824,38 +2824,30 @@
+ 
+ #ifndef MRB_NO_METHOD_CACHE
+ /* clear whole method cache table */
++/* rgss-psp: entries carry the mrb_method_gen they were filled under and only
++   count while it's current, so clearing is a counter bump instead of a pass
++   over all MRB_METHOD_CACHE_SIZE entries (thousands of method definitions at
++   startup made those passes take seconds on a PSP). */
+ MRB_API void
+ mrb_method_cache_clear(mrb_state *mrb)
+ {
+-  static const struct mrb_cache_entry ce_zero ={0};
++  (void)mrb;
+   mrb_method_gen++;
+-
+-  for (int i=0; i<MRB_METHOD_CACHE_SIZE; i++) {
+-    mrb->cache[i] = ce_zero;
+-  }
+ }
+ 
+ /* clear method cache for a class */
+ void
+ mrb_mc_clear_by_class(mrb_state *mrb, struct RClass *c)
+ {
+-  struct mrb_cache_entry *mc = mrb->cache;
+-
++  (void)mrb; (void)c;
+   mrb_method_gen++;
+-  for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
+-    if (mc->c == c || mc->c0 == c) mc->c = NULL;
+-  }
+ }
+ 
+ static void
+ mc_clear_by_id(mrb_state *mrb, mrb_sym id)
+ {
+-  struct mrb_cache_entry *mc = mrb->cache;
+-
++  (void)mrb; (void)id;
+   mrb_method_gen++;
+-  for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
+-    if (mc->mid == id) mc->c = NULL;
+-  }
+ }
+ #endif // MRB_NO_METHOD_CACHE
+ 
+@@ -2984,14 +2976,15 @@
+   int h = mrb_int_hash_func(mrb, ((intptr_t)oc >> 4) ^ mid) & (MRB_METHOD_CACHE_SIZE/2-1);
+   struct mrb_cache_entry *mc = &mrb->cache[h * 2];
+ 
++  uint32_t gen = mrb_method_gen;
+   /* check way 0 */
+-  if (mc->c == c && mc->mid == mid) {
++  if (mc->c == c && mc->mid == mid && mc->gen == gen) {
+     *cp = mc->c0;
+     return mc->m;
+   }
+   /* check way 1 */
+   mc++;
+-  if (mc->c == c && mc->mid == mid) {
++  if (mc->c == c && mc->mid == mid && mc->gen == gen) {
+     *cp = mc->c0;
+     return mc->m;
+   }
+@@ -3009,12 +3002,13 @@
+         m = create_method_value(mrb, flags, ptr);
+ #ifndef MRB_NO_METHOD_CACHE
+         mc--;  /* back to way 0 */
+-        if (mc->c != NULL && mc[1].c == NULL)
+-          mc++;  /* way 1 is empty, use it */
++        if (mc->c != NULL && mc->gen == gen && (mc[1].c == NULL || mc[1].gen != gen))
++          mc++;  /* way 1 is empty (or stale), use it */
+         mc->c = oc;
+         mc->c0 = c;
+         mc->mid = mid;
+         mc->m = m;
++        mc->gen = gen;
+ #endif
+         return m;
+       }
+--- a/include/mruby.h
++++ b/include/mruby.h
+@@ -274,6 +274,7 @@
+   struct RClass *c, *c0;
+   mrb_sym mid;
+   mrb_method_t m;
++  uint32_t gen;  /* rgss-psp: valid only while mrb_method_gen equals this */
+ };
+ #endif
+ 

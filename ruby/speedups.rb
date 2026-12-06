@@ -924,8 +924,11 @@ end
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
-  $__rgss_speedups.each do |entry|
-    crlf, lf, install = entry
+  # Only entries whose original's first line is a line of this script can
+  # match (checked for all at once in C); those are then searched for fully.
+  $__rgss_speedup_first_lines ||= $__rgss_speedups.map { |_crlf, lf, _install| lf.first.split("\n").first }
+  __rgss_lines_present(code, $__rgss_speedup_first_lines).each do |i|
+    crlf, lf, install = $__rgss_speedups[i]
     next unless crlf.all? { |piece| code.include?(piece) } || lf.all? { |piece| code.include?(piece) }
     install.call
     puts "[speedup] #{lf.first.strip.split("\n").first}"

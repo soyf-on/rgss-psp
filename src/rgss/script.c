@@ -183,6 +183,53 @@ static mrb_value eval_script(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// __rgss_lines_present(code, lines) -> indices of the strings in `lines` that
+// are a whole line of code (a trailing \r ignored). The speedups check this
+// for each one's first line before searching the script for its full text:
+// searching every script for every speedup took ~6 s at a PSP start.
+static mrb_value lines_present(mrb_state *mrb, mrb_value self) {
+    mrb_value code, lines;
+    mrb_get_args(mrb, "SA", &code, &lines);
+    const char *src = RSTRING_PTR(code);
+    mrb_int len = RSTRING_LEN(code);
+    // hash table of the code's lines (start, length)
+    int nlines = 1;
+    for (mrb_int i = 0; i < len; i++) if (src[i] == '\n') nlines++;
+    int cap = 1;
+    while (cap < nlines * 2) cap <<= 1;
+    struct { const char *p; int n; } *tab = calloc((size_t)cap, sizeof *tab);
+    mrb_value out = mrb_ary_new(mrb);
+    if (!tab) { // (no memory: say every one may be there)
+        for (mrb_int k = 0; k < RARRAY_LEN(lines); k++) mrb_ary_push(mrb, out, mrb_int_value(mrb, k));
+        return out;
+    }
+    for (mrb_int i = 0; i < len;) {
+        mrb_int j = i;
+        while (j < len && src[j] != '\n') j++;
+        int n = (int)(j - i);
+        if (n > 0 && src[i + n - 1] == '\r') n--;
+        uint32_t h = 2166136261u;
+        for (int k = 0; k < n; k++) h = (h ^ (unsigned char)src[i + k]) * 16777619u;
+        for (uint32_t slot = h & (cap - 1);; slot = (slot + 1) & (cap - 1)) {
+            if (!tab[slot].p) { tab[slot].p = src + i; tab[slot].n = n; break; }
+            if (tab[slot].n == n && !memcmp(tab[slot].p, src + i, (size_t)n)) break;
+        }
+        i = j + 1;
+    }
+    for (mrb_int k = 0; k < RARRAY_LEN(lines); k++) {
+        mrb_value l = RARRAY_PTR(lines)[k];
+        if (!mrb_string_p(l)) continue;
+        const char *q = RSTRING_PTR(l);
+        int n = (int)RSTRING_LEN(l);
+        uint32_t h = 2166136261u;
+        for (int x = 0; x < n; x++) h = (h ^ (unsigned char)q[x]) * 16777619u;
+        for (uint32_t slot = h & (cap - 1); tab[slot].p; slot = (slot + 1) & (cap - 1))
+            if (tab[slot].n == n && !memcmp(tab[slot].p, q, (size_t)n)) { mrb_ary_push(mrb, out, mrb_int_value(mrb, k)); break; }
+    }
+    free(tab);
+    return out;
+}
+
 // Scene_Base#update_all_windows does, every frame: for each instance variable
 // name, get its value and call update on it if it's a Window. This is the
 // same loop in C (ruby/speedups.rb installs it if the game's method is the
@@ -225,4 +272,5 @@ void rgss_init_script(mrb_state *mrb) {
     mrb_define_class_method(mrb, inflate, "inflate", zlib_inflate, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, mrb->kernel_module, "__rgss_eval_script", eval_script, MRB_ARGS_REQ(2));
     mrb_define_method(mrb, mrb->kernel_module, "__rgss_script_cache_save", script_cache_save, MRB_ARGS_NONE());
+    mrb_define_method(mrb, mrb->kernel_module, "__rgss_lines_present", lines_present, MRB_ARGS_REQ(2));
 }
