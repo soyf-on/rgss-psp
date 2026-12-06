@@ -29,7 +29,10 @@
 // through a big hash table, which is slow on the PSP's small CPU cache. Each
 // read site here remembers where the variable was for the last shape seen,
 // like the VM's own inline caches would.
-typedef struct { const mrb_iv_shape *shape; mrb_sym sym; int idx; int hint; } IvSite;
+// Two (shape, name) -> position entries per site: a few helpers read
+// different variables, or objects of two classes, through one site.
+typedef struct { const mrb_iv_shape *shape; mrb_sym sym; int idx; } IvEntry;
+typedef struct { IvEntry e[2]; int hint; } IvSite;
 
 static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, IvSite *site) {
     if (mrb_type(obj) == MRB_TT_OBJECT) {
@@ -37,13 +40,16 @@ static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, I
         if (MRB_OBJ_SHAPED_P(o) && o->iv) {
             mrb_shaped_iv *siv = (mrb_shaped_iv *)o->iv;
             int idx;
-            if (site->shape == siv->shape && site->sym == sym) {
-                idx = site->idx;
+            if (site->e[0].shape == siv->shape && site->e[0].sym == sym) {
+                idx = site->e[0].idx;
+            } else if (site->e[1].shape == siv->shape && site->e[1].sym == sym) {
+                idx = site->e[1].idx;
             } else {
                 idx = mrb_shape_lookup(mrb, siv->shape, sym);
-                site->shape = siv->shape;
-                site->sym = sym;
-                site->idx = idx;
+                site->e[1] = site->e[0];
+                site->e[0].shape = siv->shape;
+                site->e[0].sym = sym;
+                site->e[0].idx = idx;
             }
             if (idx < 0) return mrb_nil_value();
             mrb_value v = siv->values[idx];
@@ -76,13 +82,13 @@ static inline void ivset_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, mrb_va
         if (MRB_OBJ_SHAPED_P(o) && o->iv && !mrb_frozen_p(o)) {
             mrb_shaped_iv *siv = (mrb_shaped_iv *)o->iv;
             int idx;
-            if (site->shape == siv->shape && site->sym == sym) {
-                idx = site->idx;
+            if (site->e[0].shape == siv->shape && site->e[0].sym == sym) {
+                idx = site->e[0].idx;
             } else {
                 idx = mrb_shape_lookup(mrb, siv->shape, sym);
-                site->shape = siv->shape;
-                site->sym = sym;
-                site->idx = idx;
+                site->e[0].shape = siv->shape;
+                site->e[0].sym = sym;
+                site->e[0].idx = idx;
             }
             if (idx >= 0) {
                 siv->values[idx] = v;
@@ -243,9 +249,7 @@ static mrb_sym sym_x, sym_y, sym_through, sym_starting_iv, sym_real_x, sym_real_
     sym_jump_count, sym_jump_peak, sym_game_map, sym_ruby_screen_x, sym_ruby_screen_y,
     sym_ruby_near_the_screen;
 
-static mrb_bool iv_num(mrb_state *mrb, mrb_value obj, mrb_sym iv, Num *n) {
-    return to_num(IVGET(mrb, obj, iv), n);
-}
+#define iv_num(mrb, obj, iv, n) to_num(IVGET(mrb, obj, iv), n) // (a site per use)
 
 // Graphics.width / height (the C functions' values).
 static mrb_bool graphics_size(mrb_state *mrb, int slot, mrb_int *out) {
@@ -384,7 +388,8 @@ static mrb_value near_the_screen(mrb_state *mrb, mrb_value self) {
 // character.<attribute>: the instance variable if the reader is the original.
 static mrb_sym attr_iv[O_COUNT]; // "@name" for the attribute slots
 static mrb_value attr(mrb_state *mrb, mrb_value obj, int slot) {
-    if (is_original(mrb, obj, slot)) return IVGET(mrb, obj, attr_iv[slot]);
+    static IvSite sites[O_COUNT];
+    if (is_original(mrb, obj, slot)) return ivget_site(mrb, obj, attr_iv[slot], &sites[slot]);
     return mrb_funcall_argv(mrb, obj, orig_mid[slot], 0, NULL);
 }
 
