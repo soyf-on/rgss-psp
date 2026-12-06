@@ -800,20 +800,27 @@ static void blit(Bitmap *dst, int dx, int dy, int dw, int dh,
     int sx0 = src->rx, sy0 = src->ry, sx1 = src->rx + src->tw, sy1 = src->ry + src->th;
     if (sp) sp -= (long)sy0 * ss + sx0;
     if (sp16) sp16 -= (long)sy0 * ss + sx0;
+    // source column of each destination column, worked out once (a division
+    // each); -1 where nothing is drawn
+    int *col = malloc((size_t)dw * sizeof(int));
+    if (!col) return;
+    for (int i = 0; i < dw; i++) {
+        int x = dx + i, sx = sr.x + (int)((long)i * sr.width / dw);
+        col[i] = (x < 0 || x >= dst->width || sx < sx0 || sx >= sx1) ? -1 : sx;
+    }
     for (int j = 0; j < dh; j++) {
         int y = dy + j;
         if (y < 0 || y >= dst->height) continue;
         int sy = sr.y + (int)((long)j * sr.height / dh);
         if (sy < sy0 || sy >= sy1) continue;
         for (int i = 0; i < dw; i++) {
-            int x = dx + i;
-            if (x < 0 || x >= dst->width) continue;
-            int sx = sr.x + (int)((long)i * sr.width / dw);
-            if (sx < sx0 || sx >= sx1) continue;
+            int x = dx + i, sx = col[i];
+            if (sx < 0) continue;
             uint32_t *d = &dp[y * ds + x];
             *d = blend_over(*d, src16 ? plat_px_from16(sp16[sy * ss + sx]) : sp[sy * ss + sx], opacity);
         }
     }
+    free(col);
     plat_tex_dirty(dst->tex);
 }
 
@@ -854,8 +861,40 @@ static void box_blur(Bitmap *b) {
     uint32_t *src = malloc((size_t)w * h * 4);
     if (!src) return;
     for (int y = 0; y < h; y++) memcpy(src + y * w, px + (long)(y + oy) * stride + ox, (size_t)w * 4);
+    // Inside pixels (all 9 neighbours in the area) the fast way: each pixel's
+    // bytes 0+2 and 1+3 summed as two 16-bit lanes, rows summed once, and the
+    // division by 9 as a multiply ((s * 7282) >> 16 == s / 9 for s <= 2295).
+    // Same result as the general loop below, which does the edges.
+    uint32_t *hs = w >= 3 && h >= 3 ? malloc((size_t)w * 3 * 2 * 4) : NULL; // 3 rows of lane sums
+    if (hs) {
+        uint32_t *row[3][2];
+        for (int k = 0; k < 3; k++) { row[k][0] = hs + (size_t)w * (2 * k); row[k][1] = hs + (size_t)w * (2 * k + 1); }
+        for (int y = 0; y < h; y++) {
+            uint32_t *s0 = row[y % 3][0], *s1 = row[y % 3][1];
+            const uint32_t *in = src + (size_t)y * w;
+            for (int x = 1; x < w - 1; x++) {
+                uint32_t a = in[x - 1], b = in[x], c = in[x + 1];
+                s0[x] = (a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF);
+                s1[x] = ((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF);
+            }
+            if (y < 2) continue;
+            int cy = y - 1; // the row now complete
+            uint32_t *a0 = row[(y + 1) % 3][0], *a1 = row[(y + 1) % 3][1]; // y-2
+            uint32_t *b0 = row[(y + 2) % 3][0], *b1 = row[(y + 2) % 3][1]; // y-1
+            uint32_t *out = px + (long)(cy + oy) * stride + ox;
+            for (int x = 1; x < w - 1; x++) {
+                uint32_t l0 = a0[x] + b0[x] + s0[x], l1 = a1[x] + b1[x] + s1[x];
+                uint32_t c0 = ((l0 & 0xFFFF) * 7282) >> 16, c2 = ((l0 >> 16) * 7282) >> 16;
+                uint32_t c1 = ((l1 & 0xFFFF) * 7282) >> 16, c3 = ((l1 >> 16) * 7282) >> 16;
+                out[x] = c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+            }
+        }
+        free(hs);
+    }
     for (int y = 0; y < h; y++) {
+        int edge_row = !hs || y == 0 || y == h - 1;
         for (int x = 0; x < w; x++) {
+            if (!edge_row && x != 0 && x != w - 1) x = w - 1; // (the inside is done)
             int r = 0, g = 0, bl = 0, a = 0, n = 0;
             for (int j = y - 1; j <= y + 1; j++) {
                 if (j + oy < 0 || j + oy >= b->height) continue;
