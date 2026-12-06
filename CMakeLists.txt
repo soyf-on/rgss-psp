@@ -73,9 +73,19 @@ if(PSP)
     pspmp3 pspaudio psputility)
   # MEMSIZE 1: use all RAM the model has (52 MB for homebrew on PSP-2000/3000
   # instead of 24 MB); games need it.
+  # Optional XMB art (the game's icon/background in the PSP menu): your own
+  # local/xmb/ICON0.PNG (144x82) and PIC1.PNG (480x272), never committed.
+  set(XMB_ART "")
+  if(EXISTS "${CMAKE_SOURCE_DIR}/local/xmb/ICON0.PNG")
+    list(APPEND XMB_ART ICON_PATH "${CMAKE_SOURCE_DIR}/local/xmb/ICON0.PNG")
+  endif()
+  if(EXISTS "${CMAKE_SOURCE_DIR}/local/xmb/PIC1.PNG")
+    list(APPEND XMB_ART BACKGROUND_PATH "${CMAKE_SOURCE_DIR}/local/xmb/PIC1.PNG")
+  endif()
   create_pbp_file(
     TARGET rgss_psp
     TITLE "${RGSS_TITLE}"
+    ${XMB_ART}
     BUILD_PRX
     MEMSIZE 1
   )
