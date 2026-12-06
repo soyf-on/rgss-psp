@@ -14,6 +14,10 @@
 
 #define MP3_FRAME 1152
 #define MIX_BLOCK 1024
+// Output volume of each hardware channel (0x8000 = full). The PSP adds the
+// BGM, BGS and effects channels together; at full volume loud, bass-heavy
+// music plus ambience went past the limit and crackled. ~-3 dB each.
+#define OUT_VOL 0x5A00
 
 typedef struct {
     // set by the game thread (under the stream's lock)
@@ -44,6 +48,8 @@ typedef struct {
 enum { CMD_NONE, CMD_PLAY, CMD_STOP };
 
 static Stream streams[2];
+// diagnostics, reported with the memory line: opens, loop/seek jumps, empty decodes, underruns
+volatile unsigned audio_stat_open[2], audio_stat_seek[2], audio_stat_empty[2], audio_stat_late[2];
 static SceUID mix_lock_sema;
 static int audio_ok;
 
@@ -82,6 +88,7 @@ static int stream_feed(Stream *s) {
 // Moves the decoder to sample `pos` (whole frames, then drops the rest).
 static void stream_seek(Stream *s, long pos) {
     if (pos < 0) pos = 0;
+    audio_stat_seek[s - streams]++;
     int frame = (int)(pos / MP3_FRAME);
     sceMp3ResetPlayPositionByFrame(s->handle, frame);
     s->fed_eof = 0;
@@ -92,6 +99,7 @@ static void stream_seek(Stream *s, long pos) {
 
 static int stream_open(Stream *s) {
     stream_close(s);
+    audio_stat_open[s - streams]++;
     s->fd = sceIoOpen(s->path, PSP_O_RDONLY, 0777);
     if (s->fd < 0) return 0;
     SceMp3InitArg arg;
@@ -146,6 +154,7 @@ static int stream_thread(SceSize args, void *argp) {
         // for data (or had a hiccup), so feed it and try again. (Treating
         // that as the end restarted the track every ~1 s of buffered audio.)
         if (bytes <= 0) {
+            audio_stat_empty[s - streams]++;
             if (!s->fed_eof) {
                 if (++s->errors > 200) {
                     printf("[audio] decoder stuck (%08x) in %s\n", bytes, s->path);
@@ -183,7 +192,11 @@ static int stream_thread(SceSize args, void *argp) {
             s->outbuf[2 * s->outn] = (short)((pcm[2 * i] * v) >> 8);
             s->outbuf[2 * s->outn + 1] = (short)((pcm[2 * i + 1] * v) >> 8);
             if (++s->outn == MP3_FRAME) {
-                sceAudioOutputBlocking(s->channel, PSP_AUDIO_VOLUME_MAX, s->outbuf);
+                static unsigned last[2];
+                unsigned now = sceKernelGetSystemTimeLow(), k = (unsigned)(s - streams);
+                if (last[k] && now - last[k] > 40000) audio_stat_late[k]++; // (a block is 26 ms)
+                sceAudioOutputBlocking(s->channel, OUT_VOL, s->outbuf);
+                last[k] = sceKernelGetSystemTimeLow();
                 s->outn = 0;
             }
         }
@@ -204,7 +217,7 @@ static int mixer_thread(SceSize args, void *argp) {
     for (;;) {
         memset(buf, 0, sizeof buf);
         mix_render(buf, MIX_BLOCK);
-        sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, buf);
+        sceAudioOutputBlocking(ch, OUT_VOL, buf);
     }
     return 0;
 }

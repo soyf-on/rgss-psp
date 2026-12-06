@@ -180,6 +180,11 @@ void plat_report_memory(void) {
     struct mallinfo mi = mallinfo();
     printf("[memory] heap used %d KB, free in heap %d KB, kernel max free block %d KB\n",
            mi.uordblks / 1024, mi.fordblks / 1024, (int)(sceKernelMaxFreeMemSize() / 1024));
+    extern volatile unsigned audio_stat_open[2], audio_stat_seek[2], audio_stat_empty[2], audio_stat_late[2];
+    extern volatile unsigned mix_stat_se;
+    printf("[audio] bgm open %u seek %u empty %u late %u | bgs open %u seek %u empty %u late %u | se %u\n",
+           audio_stat_open[0], audio_stat_seek[0], audio_stat_empty[0], audio_stat_late[0], audio_stat_open[1],
+           audio_stat_seek[1], audio_stat_empty[1], audio_stat_late[1], mix_stat_se);
 }
 
 int plat_init(void) {

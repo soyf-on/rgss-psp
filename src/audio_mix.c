@@ -43,8 +43,11 @@ static uint32_t step_for(int rate, int pitch) {
     return (uint32_t)(((uint64_t)rate * pitch << 16) / (100u * MIX_RATE));
 }
 
+volatile unsigned mix_stat_se; // sound effects started (diagnostics)
+
 void mix_se_play(MixSound *s, int volume, int pitch) {
     if (!s || s->frames <= 0) return;
+    mix_stat_se++;
     plat_audio_lock();
     // A free voice, or else the one that has played longest.
     int best = 0;
