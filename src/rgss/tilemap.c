@@ -153,6 +153,15 @@ static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int uppe
     RRect area;
     Viewport *vp = upper ? t->upper.viewport : t->lower.viewport;
     rgss_viewport_area(vp, &area);
+    { // only the part the device shows (the map view is smaller than the game screen)
+        RRect vis;
+        rgss_visible_area(&vis);
+        int x0 = area.x > vis.x ? area.x : vis.x, y0 = area.y > vis.y ? area.y : vis.y;
+        int x1 = area.x + area.width < vis.x + vis.width ? area.x + area.width : vis.x + vis.width;
+        int y1 = area.y + area.height < vis.y + vis.height ? area.y + area.height : vis.y + vis.height;
+        if (x1 <= x0 || y1 <= y0) return;
+        area = (RRect){ x0, y0, x1 - x0, y1 - y0 };
+    }
 
     // Visible tile range: screen x of tile tx is off_x + tx*32 - ox.
     int left = area.x - off_x + t->ox, top = area.y - off_y + t->oy;
