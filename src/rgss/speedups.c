@@ -104,6 +104,10 @@ enum {
     O_ALIVE_MEMBERS,
     // for the enemy-symbol script (Game_CharacterBase, Game_Map, Game_Interpreter, Game_Event, Game_Player)
     O_DIST_X, O_DIST_Y, A_X, A_Y, O_GM_INTERP, O_RUNNING, O_SCT, O_REACT_DIST, O_STEALTH,
+    // Game_Player#dash? (the default one and the 8-direction script's) and what it uses
+    O_GP_DASH, O_GP_DASH_8DIR, O_SW_GET, O_GM_DISABLE_DASH, O_MAP_DISABLE_DASH, O_GP_VEHICLE, O_GM_VEHICLE,
+    // Game_Event#update (default), Game_Character#update (the symbol script's), check_event_trigger_auto
+    O_GE_UPDATE, O_GC_UPDATE_SYM, O_CETA,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -124,6 +128,8 @@ static const char *const slot_names[O_COUNT] = {
     "alive_members",
     "distance_x_from", "distance_y_from", "x", "y", "interpreter", "running?", "stop_count_threshold",
     "reaction_distance", "stealth?",
+    "gp_dash", "gp_dash_8dir", "switches_get", "disable_dash?", "map_disable_dashing", "gp_vehicle", "gm_vehicle",
+    "ge_update", "gc_update_sym", "check_event_trigger_auto",
 };
 static mrb_method_t orig[O_COUNT];
 static mrb_bool have[O_COUNT];
@@ -673,6 +679,8 @@ static mrb_bool char_moving(mrb_state *mrb, mrb_value self) {
     return mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_MOVING], 0, NULL));
 }
 
+static mrb_bool call_dash(mrb_state *mrb, mrb_value ch);
+
 // $game_variables[id] (Game_Variables#[]: @data[id] || 0)
 static mrb_value variable(mrb_state *mrb, mrb_int id) {
     mrb_value gv = mrb_gv_get(mrb, sym_game_variables);
@@ -689,7 +697,7 @@ static mrb_value variable(mrb_state *mrb, mrb_int id) {
 
 // The default real_move_speed: @move_speed + (dash? ? 1 : 0)
 static mrb_value default_rms(mrb_state *mrb, mrb_value self) {
-    mrb_bool dash = is_original(mrb, self, O_DASH) ? FALSE : mrb_test(mrb_funcall_argv(mrb, self, orig_mid[O_DASH], 0, NULL));
+    mrb_bool dash = is_original(mrb, self, O_DASH) ? FALSE : call_dash(mrb, self);
     Num ms;
     if (iv_num(mrb, self, sym_move_speed, &ms)) return num_value(mrb, num_add(ms, num_int(dash ? 1 : 0)));
     return mrb_funcall_argv(mrb, self, orig_mid[O_RMS], 0, NULL); // (not a number: let Ruby deal with it)
@@ -798,6 +806,105 @@ static mrb_value gcb_update(mrb_state *mrb, mrb_value self) {
 }
 
 
+// --- Game_Player#dash? ---------------------------------------------------------
+// Asked by every enemy symbol every frame (how far it reacts), and by the
+// player's own move speed. Default:
+//   return false if @move_route_forcing
+//   return false if $game_map.disable_dash?
+//   return false if vehicle
+//   return Input.press?(:A)
+// The 8-direction script's (with the default as dash_rev?):
+//   return false if $game_switches[MOVE_CONTROL::DASH_SEAL] == true
+//   if $game_switches[MOVE_CONTROL::DASH_REV] == true
+//     return false if @move_route_forcing / disable_dash? / vehicle / Input.press?(:A); true
+//   else dash_rev? end
+
+static mrb_sym sym_vehicle_type, sym_vehicles, sym_disable_dashing, sym_boat, sym_ship, sym_airship, sym_press,
+    sym_dash_rev, sym_dash_seal, sym_dash_rev_c, sym_ruby_dash, sym_game_switches;
+static mrb_value gp_dash_m(mrb_state *mrb, mrb_value self);
+
+// $game_switches[id], 0 on success
+static mrb_bool switch_get(mrb_state *mrb, mrb_int id, mrb_value *out) {
+    mrb_value gs = mrb_gv_get(mrb, sym_game_switches);
+    if (!is_original(mrb, gs, O_SW_GET)) return FALSE;
+    mrb_value data = IVGET(mrb, gs, sym_data);
+    if (!mrb_array_p(data)) return FALSE;
+    mrb_value v = (id >= 0 && id < RARRAY_LEN(data)) ? RARRAY_PTR(data)[id] : mrb_nil_value();
+    *out = mrb_test(v) ? v : mrb_false_value();
+    return TRUE;
+}
+
+// The checks both versions share: @move_route_forcing, $game_map.disable_dash?,
+// vehicle (Game_Map#vehicle: @vehicles[0/1/2] for :boat/:ship/:airship).
+static mrb_bool dash_blocked(mrb_state *mrb, mrb_value pl, mrb_bool *blocked) {
+    *blocked = TRUE;
+    if (mrb_test(IVGET(mrb, pl, sym_move_route_forcing))) return TRUE;
+    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    if (!is_original(mrb, gm, O_GM_DISABLE_DASH)) return FALSE;
+    mrb_value map = IVGET(mrb, gm, sym_map);
+    if (!is_original(mrb, map, O_MAP_DISABLE_DASH)) return FALSE;
+    if (mrb_test(IVGET(mrb, map, sym_disable_dashing))) return TRUE;
+    if (!is_original(mrb, pl, O_GP_VEHICLE) || !is_original(mrb, gm, O_GM_VEHICLE)) return FALSE;
+    mrb_value vt = IVGET(mrb, pl, sym_vehicle_type);
+    if (mrb_symbol_p(vt)) {
+        mrb_sym t = mrb_symbol(vt);
+        int i = t == sym_boat ? 0 : t == sym_ship ? 1 : t == sym_airship ? 2 : -1;
+        if (i >= 0) {
+            mrb_value vs = IVGET(mrb, gm, sym_vehicles);
+            if (!mrb_array_p(vs)) return FALSE;
+            if (i < RARRAY_LEN(vs) && mrb_test(RARRAY_PTR(vs)[i])) return TRUE;
+        }
+    } else if (!mrb_nil_p(vt)) {
+        return FALSE; // (`type == :boat` on something unusual: let Ruby decide)
+    }
+    *blocked = FALSE;
+    return TRUE;
+}
+
+static mrb_bool press_a(mrb_state *mrb) {
+    static struct RClass *input;
+    if (!input) input = mrb_module_get(mrb, "Input");
+    mrb_value a = mrb_symbol_value(mrb_intern_lit(mrb, "A"));
+    return mrb_test(mrb_funcall_argv(mrb, mrb_obj_value(input), sym_press, 1, &a)); // (a C function)
+}
+
+static mrb_bool gp_dash_fast(mrb_state *mrb, mrb_value pl, mrb_bool *out) {
+    mrb_bool blocked;
+    if (is_original(mrb, pl, O_GP_DASH)) {
+        if (!dash_blocked(mrb, pl, &blocked)) return FALSE;
+        *out = !blocked && press_a(mrb);
+        return TRUE;
+    }
+    // (once ours is installed, the 8-direction one is kept as __rgss_ruby_dash?)
+    if (!is_original(mrb, pl, O_GP_DASH_8DIR) && !is_method(mrb, pl, sym_ruby_dash, O_GP_DASH_8DIR)) return FALSE;
+    static struct RClass *mc;
+    if (!mc) mc = mrb_module_get(mrb, "MOVE_CONTROL");
+    mrb_value seal = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_seal);
+    mrb_value rev = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_rev_c);
+    mrb_value sv, rv;
+    if (!mrb_integer_p(seal) || !mrb_integer_p(rev) || !switch_get(mrb, mrb_integer(seal), &sv)) return FALSE;
+    if (mrb_true_p(sv)) { *out = FALSE; return TRUE; } // (`== true`: only true itself)
+    if (!switch_get(mrb, mrb_integer(rev), &rv)) return FALSE;
+    if (!mrb_true_p(rv) && !is_method(mrb, pl, sym_dash_rev, O_GP_DASH)) return FALSE;
+    if (!dash_blocked(mrb, pl, &blocked)) return FALSE;
+    if (blocked) { *out = FALSE; return TRUE; }
+    *out = mrb_true_p(rv) ? !press_a(mrb) : press_a(mrb);
+    return TRUE;
+}
+static mrb_value gp_dash_m(mrb_state *mrb, mrb_value self) {
+    mrb_bool d;
+    if (gp_dash_fast(mrb, self, &d)) return checked(mrb, self, mrb_bool_value(d), TRUE, sym_ruby_dash, 0, NULL);
+    return mrb_funcall_argv(mrb, self, sym_ruby_dash, 0, NULL);
+}
+// character.dash?, natively when it's ours
+static mrb_bool call_dash(mrb_state *mrb, mrb_value ch) {
+    static mrb_sym dash;
+    if (!dash) dash = mrb_intern_lit(mrb, "dash?");
+    mrb_bool d;
+    if (is_native(mrb, ch, dash, gp_dash_m) && gp_dash_fast(mrb, ch, &d)) return d;
+    return mrb_test(mrb_funcall_argv(mrb, ch, dash, 0, NULL));
+}
+
 // --- The enemy-symbol script (シンボルエンカウント) --------------------------
 // Each map has up to ~100 enemy symbols that check every frame how far the
 // player is (several times), whether to chase, how see-through to be, and
@@ -805,6 +912,7 @@ static mrb_value gcb_update(mrb_state *mrb, mrb_value self) {
 // another goes through it natively only while that one is still ours (is_native),
 // else calls it; values that aren't plain Integers use the Ruby code.
 
+static mrb_sym sym_trigger;
 static mrb_sym sym_game_player, sym_symbol_encount, sym_wait_count, sym_forming, sym_rdist, sym_rdist_dash,
     sym_visibility_distance, sym_origin_opacity, sym_opacity_iv, sym_erased, sym_stealth_count, sym_fiber,
     sym_interpreter_iv, sym_move_frequency, sym_move_type, sym_uninhibited, sym_dash_m, sym_start_forming,
@@ -893,7 +1001,7 @@ static mrb_value call_reaction_distance(mrb_state *mrb, mrb_value self) {
         return mrb_funcall_argv(mrb, v, sym_next, 0, NULL);
     }
     mrb_value pl = mrb_gv_get(mrb, sym_game_player);
-    if (mrb_test(mrb_funcall_argv(mrb, pl, sym_dash_m, 0, NULL)) && char_moving(mrb, pl))
+    if (call_dash(mrb, pl) && char_moving(mrb, pl))
         return IVGET(mrb, self, sym_rdist_dash);
     return IVGET(mrb, self, sym_rdist);
 }
@@ -1099,6 +1207,57 @@ static mrb_value sym_self_movement_m(mrb_state *mrb, mrb_value self) {
     return mrb_funcall_argv(mrb, self, inner, 0, NULL);
 }
 
+// --- A whole event's frame update ------------------------------------------
+// __rgss_event_update: Game_Event#update as the symbol script and the
+// default scripts make it, except running the event's own interpreter:
+//   update_symbol_reaction if @symbol_encount && @wait_count <= 0 && !@move_route_forcing
+//   # _update_with_symbol (the default Game_Event#update):
+//   super                       # Game_Character#update: _symbol_opacity_update (the
+//                               #   default character update); update_symbol_opacity
+//   check_event_trigger_auto    # start if @trigger == 3
+// and returns @interpreter, for the Ruby side (ruby/speedups.rb) to run --
+// a Fiber, which shouldn't be resumed from under a C function. Returns
+// :__rgss_slow, having done nothing, if any of that isn't the original.
+static mrb_value event_update_m(mrb_state *mrb, mrb_value self) {
+    static mrb_sym inner, sou, uso, start, slow, upd;
+    static struct RClass *ge;
+    static Memo chain;
+    if (!inner) {
+        inner = mrb_intern_lit(mrb, "_update_with_symbol");
+        sou = mrb_intern_lit(mrb, "_symbol_opacity_update");
+        uso = mrb_intern_lit(mrb, "update_symbol_opacity");
+        start = mrb_intern_lit(mrb, "start");
+        slow = mrb_intern_lit(mrb, "__rgss_slow");
+        upd = mrb_intern_lit(mrb, "update");
+        ge = mrb_class_get(mrb, "Game_Event");
+    }
+    if (!MEMO_HIT(&chain, ge)) { // `super` from Game_Event#update
+        struct RClass *c = ge->super;
+        MEMO_SET(&chain, ge, have[O_GC_UPDATE_SYM] && same_method(mrb_method_search_vm(mrb, &c, upd), orig[O_GC_UPDATE_SYM]));
+    }
+    if (!chain.r || !is_method(mrb, self, inner, O_GE_UPDATE) || !is_original(mrb, self, O_CETA) ||
+        !is_native(mrb, self, sou, gcb_update) || !mrb_obj_is_kind_of(mrb, self, ge))
+        return mrb_symbol_value(slow);
+    if (mrb_test(IVGET(mrb, self, sym_symbol_encount)) &&
+        rb_le(mrb, IVGET(mrb, self, sym_wait_count), mrb_fixnum_value(0)) &&
+        !mrb_test(IVGET(mrb, self, sym_move_route_forcing))) {
+        if (is_native(mrb, self, sym_usr_m, usr_m)) usr_fast(mrb, self);
+        else mrb_funcall_argv(mrb, self, sym_usr_m, 0, NULL);
+    }
+    gcb_update(mrb, self);
+    if (is_native(mrb, self, uso, uso_m)) uso_m(mrb, self);
+    else mrb_funcall_argv(mrb, self, uso, 0, NULL);
+    mrb_value trig = IVGET(mrb, self, sym_trigger);
+    mrb_bool ok;
+    mrb_bool three = mrb_integer_p(trig) ? mrb_integer(trig) == 3 : num_eq(trig, mrb_fixnum_value(3), &ok);
+    if (!mrb_integer_p(trig) && !ok) { // (@trigger not a number: `==` decides)
+        mrb_value t3 = mrb_fixnum_value(3);
+        three = mrb_test(mrb_funcall_argv(mrb, trig, mrb_intern_lit(mrb, "=="), 1, &t3));
+    }
+    if (three) mrb_funcall_argv(mrb, self, start, 0, NULL);
+    return IVGET(mrb, self, sym_interpreter_iv);
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -1212,6 +1371,7 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "self_movable?", self_movable_m, MRB_ARGS_NONE() },
         { "cao_update_self_movement", cao_usm_m, MRB_ARGS_NONE() },
         { "sym_update_self_movement", sym_self_movement_m, MRB_ARGS_NONE() },
+        { "dash?", gp_dash_m, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
     if (!key) key = n;
@@ -1243,6 +1403,8 @@ void rgss_init_speedups(mrb_state *mrb) {
         "alive_members",
         "distance_x_from", "distance_y_from", "x", "y", "interpreter", "running?", "stop_count_threshold",
         "reaction_distance", "stealth?",
+        "dash?", "dash?", "[]", "disable_dash?", "disable_dashing", "vehicle", "vehicle",
+        "update", "update", "check_event_trigger_auto",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -1299,6 +1461,11 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_ruby_uso, "__rgss_ruby_update_symbol_opacity"); S(sym_ruby_usm, "__rgss_ruby_update_symbol_movement");
     S(sym_ruby_sym_usm, "__rgss_ruby_update_self_movement"); S(sym_ruby_self_movable, "__rgss_ruby_self_movable?");
     S(sym_ruby_sym_update, "__rgss_ruby_update");
+    S(sym_trigger, "@trigger");
+    S(sym_vehicle_type, "@vehicle_type"); S(sym_vehicles, "@vehicles"); S(sym_disable_dashing, "@disable_dashing");
+    S(sym_boat, "boat"); S(sym_ship, "ship"); S(sym_airship, "airship"); S(sym_press, "press?");
+    S(sym_dash_rev, "dash_rev?"); S(sym_dash_seal, "DASH_SEAL"); S(sym_dash_rev_c, "DASH_REV");
+    S(sym_ruby_dash, "__rgss_ruby_dash?"); S(sym_game_switches, "$game_switches");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
@@ -1308,4 +1475,5 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_alloc_counts", alloc_counts, MRB_ARGS_NONE());
     mrb_define_method(mrb, k, "__rgss_events_at", events_at, MRB_ARGS_REQ(4));
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, k, "__rgss_event_update", event_update_m, MRB_ARGS_NONE());
 }

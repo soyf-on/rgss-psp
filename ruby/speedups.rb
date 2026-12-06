@@ -746,13 +746,6 @@ RUBY
     end
   end
 RUBY
-  [:update, "sym_update"] => <<'RUBY',
-  alias _update_with_symbol update
-  def update
-    update_symbol_reaction if @symbol_encount && @wait_count <= 0 && !@move_route_forcing
-    _update_with_symbol
-  end
-RUBY
   [:update_symbol_reaction, nil] => <<'RUBY',
   def update_symbol_reaction
     if active_symbol_encount?
@@ -801,6 +794,119 @@ RUBY
       __rgss_install_native(Game_Event, meth, key)
     else
       __rgss_install_native(Game_Event, meth)
+    end
+  end
+end
+
+# Game_Player#dash? (default, and the 8-direction script's), natively.
+{
+  "gp_dash" => [:Game_Player, :dash?, " def dash?\n    return false if @move_route_forcing\n    return false if $game_map.disable_dash?\n    return false if vehicle\n    return Input.press?(:A)\n  end\n"],
+  "switches_get" => [:Game_Switches, :[], "  def [](switch_id)\n    @data[switch_id] || false\n  end\n"],
+  "disable_dash?" => [:Game_Map, :disable_dash?, "  def disable_dash?\n    @map.disable_dashing\n  end\n"],
+  "gp_vehicle" => [:Game_Player, :vehicle, "  def vehicle\n    $game_map.vehicle(@vehicle_type)\n  end\n"],
+  "gm_vehicle" => [:Game_Map, :vehicle, "  def vehicle(type)\n    return @vehicles[0] if type == :boat\n    return @vehicles[1] if type == :ship\n    return @vehicles[2] if type == :airship\n    return nil\n  end\n"],
+}.each do |slot, (klass, meth, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), meth, slot) if Object.const_defined?(klass)
+  end
+end
+__rgss_note_original(RPG::Map, :disable_dashing, "map_disable_dashing")
+
+__rgss_speedup(<<'RUBY') do
+  alias dash_rev? dash?
+  def dash?
+    return false if $game_switches[MOVE_CONTROL::DASH_SEAL] == true
+    if $game_switches[MOVE_CONTROL::DASH_REV] == true
+      return false if @move_route_forcing
+      return false if $game_map.disable_dash?
+      return false if vehicle
+      return false if Input.press?(:A)
+      return true
+    else
+      dash_rev?
+    end
+  end
+RUBY
+  __rgss_note_original(Game_Player, :dash?, "gp_dash_8dir")
+  __rgss_install_native(Game_Player, :dash?)
+end
+
+# A whole event's update in one native call (__rgss_event_update), with only
+# the event's own interpreter (a Fiber) run from Ruby; and the loops over the
+# events and the character sprites without the block calls.
+{
+  "ge_update" => [:Game_Event, :update, "  def update\n    super\n    check_event_trigger_auto\n    return unless @interpreter\n    @interpreter.setup(@list, @event.id) unless @interpreter.running?\n    @interpreter.update\n  end\n"],
+  "check_event_trigger_auto" => [:Game_Event, :check_event_trigger_auto, "  def check_event_trigger_auto\n    start if @trigger == 3\n  end\n"],
+}.each do |slot, (klass, meth, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), meth, slot) if Object.const_defined?(klass)
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  alias _symbol_opacity_update update
+  def update
+    _symbol_opacity_update
+    update_symbol_opacity
+  end
+RUBY
+  __rgss_note_original(Game_Character, :update, "gc_update_sym")
+end
+
+__rgss_speedup(<<'RUBY') do
+  alias _update_with_symbol update
+  def update
+    update_symbol_reaction if @symbol_encount && @wait_count <= 0 && !@move_route_forcing
+    _update_with_symbol
+  end
+RUBY
+  Game_Event.class_eval do
+    alias __rgss_ruby_update update
+    def update
+      it = __rgss_event_update
+      return unless it
+      return __rgss_ruby_update if it.equal?(:__rgss_slow)
+      it.setup(@list, @event.id) unless it.running?
+      it.update
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_events
+    @events.each_value {|event| event.update }
+    @common_events.each {|event| event.update }
+  end
+RUBY
+  Game_Map.class_eval do
+    def update_events
+      evs = @events.values
+      i = 0
+      n = evs.size
+      while i < n
+        evs[i].update
+        i += 1
+      end
+      @common_events.each {|event| event.update }
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def update_characters
+    refresh_characters if @map_id != $game_map.map_id
+    @character_sprites.each {|sprite| sprite.update }
+  end
+RUBY
+  Spriteset_Map.class_eval do
+    def update_characters
+      refresh_characters if @map_id != $game_map.map_id
+      a = @character_sprites
+      i = 0
+      while i < a.length
+        a[i].update
+        i += 1
+      end
     end
   end
 end
