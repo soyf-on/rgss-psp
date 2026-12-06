@@ -825,6 +825,9 @@ static void char_update_animation(mrb_state *mrb, mrb_value self) {
 //   Game_Event:     super; update_self_movement unless @move_route_forcing
 //   Game_Character: super; update_routine_move if @move_route_forcing
 //   Game_CharacterBase: @stop_count += 1 unless @locked
+mrb_value rgss_cao_self_movement(mrb_state *mrb, mrb_value self); // (the symbol scripts' natives, below)
+mrb_value rgss_sym_self_movement(mrb_state *mrb, mrb_value self);
+
 static void char_update_stop(mrb_state *mrb, mrb_value self) {
     static struct RClass *ge, *gc;
     if (!ge) { ge = mrb_class_get(mrb, "Game_Event"); gc = mrb_class_get(mrb, "Game_Character"); }
@@ -847,8 +850,12 @@ static void char_update_stop(mrb_state *mrb, mrb_value self) {
     if (!mrb_test(IVGET(mrb, self, sym_locked))) mrb_iv_set(mrb, self, sym_stop_count, num_value(mrb, num_add(sc, num_int(1))));
     if (level >= 2 && mrb_test(IVGET(mrb, self, sym_move_route_forcing)))
         mrb_funcall_argv(mrb, self, sym_update_routine_move, 0, NULL);
-    if (level == 3 && !mrb_test(IVGET(mrb, self, sym_move_route_forcing)))
-        mrb_funcall_argv(mrb, self, sym_update_self_movement, 0, NULL);
+    if (level == 3 && !mrb_test(IVGET(mrb, self, sym_move_route_forcing))) {
+        // (the natives below directly when they're this event's method)
+        if (is_native(mrb, self, sym_update_self_movement, rgss_sym_self_movement)) rgss_sym_self_movement(mrb, self);
+        else if (is_native(mrb, self, sym_update_self_movement, rgss_cao_self_movement)) rgss_cao_self_movement(mrb, self);
+        else mrb_funcall_argv(mrb, self, sym_update_self_movement, 0, NULL);
+    }
 }
 
 // Game_CharacterBase#update:
@@ -1248,6 +1255,7 @@ static mrb_value cao_usm_m(mrb_state *mrb, mrb_value self) {
     cao_usm_fast(mrb, self);
     return mrb_nil_value();
 }
+mrb_value rgss_cao_self_movement(mrb_state *mrb, mrb_value self) { return cao_usm_m(mrb, self); }
 
 // update_self_movement (the symbol script's):
 //   if @symbol_encount
@@ -1263,12 +1271,13 @@ static mrb_value sym_self_movement_m(mrb_state *mrb, mrb_value self) {
     }
     static mrb_sym inner;
     if (!inner) inner = mrb_intern_lit(mrb, "_update_self_movement_with_symbol");
-    if (is_native(mrb, self, inner, cao_usm_m)) {
+    if (is_native(mrb, self, inner, rgss_cao_self_movement)) {
         cao_usm_fast(mrb, self);
         return mrb_nil_value();
     }
     return mrb_funcall_argv(mrb, self, inner, 0, NULL);
 }
+mrb_value rgss_sym_self_movement(mrb_state *mrb, mrb_value self) { return sym_self_movement_m(mrb, self); }
 
 // --- A whole event's frame update ------------------------------------------
 // __rgss_event_update: Game_Event#update as the symbol script and the
@@ -1311,9 +1320,10 @@ static mrb_value event_update_m(mrb_state *mrb, mrb_value self) {
     if (is_native(mrb, self, uso, uso_m)) uso_m(mrb, self);
     else mrb_funcall_argv(mrb, self, uso, 0, NULL);
     mrb_value trig = IVGET(mrb, self, sym_trigger);
-    mrb_bool ok;
-    mrb_bool three = mrb_integer_p(trig) ? mrb_integer(trig) == 3 : num_eq(trig, mrb_fixnum_value(3), &ok);
-    if (!mrb_integer_p(trig) && !ok) { // (@trigger not a number: `==` decides)
+    mrb_bool ok = TRUE;
+    // (nil: an event without a page; nil == 3 is false)
+    mrb_bool three = mrb_integer_p(trig) ? mrb_integer(trig) == 3 : mrb_nil_p(trig) ? FALSE : num_eq(trig, mrb_fixnum_value(3), &ok);
+    if (!mrb_integer_p(trig) && !mrb_nil_p(trig) && !ok) { // (@trigger not a number: `==` decides)
         mrb_value t3 = mrb_fixnum_value(3);
         three = mrb_test(mrb_funcall_argv(mrb, trig, mrb_intern_lit(mrb, "=="), 1, &t3));
     }
@@ -1432,8 +1442,8 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "update_symbol_opacity", uso_m, MRB_ARGS_NONE() },
         { "update_symbol_movement", sym_usm_m_, MRB_ARGS_NONE() },
         { "self_movable?", self_movable_m, MRB_ARGS_NONE() },
-        { "cao_update_self_movement", cao_usm_m, MRB_ARGS_NONE() },
-        { "sym_update_self_movement", sym_self_movement_m, MRB_ARGS_NONE() },
+        { "cao_update_self_movement", rgss_cao_self_movement, MRB_ARGS_NONE() },
+        { "sym_update_self_movement", rgss_sym_self_movement, MRB_ARGS_NONE() },
         { "dash?", gp_dash_m, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
