@@ -17,7 +17,19 @@ static unsigned next_id;
 
 // --- Draw time per kind (diagnostics) ---------------------------------------
 #define KINDS 8
-static struct { void (*fn)(mrb_state *, Drawable *, int, int); const char *name; unsigned long us, n; } kinds[KINDS];
+static struct { void (*fn)(mrb_state *, Drawable *, int, int); const char *name; unsigned long us, n, gpu_us; } kinds[KINDS];
+// GPU markers of the last profiled frame: marks 2i/2i+1 around a drawable of kind mark_kind[i]
+static unsigned char mark_kind[127];
+static int marks_n, marks_pending;
+
+static void collect_gpu_marks(void) { // (that frame has finished drawing by now)
+    if (!marks_pending) return;
+    marks_pending = 0;
+    for (int i = 0; i < marks_n; i++) {
+        unsigned long a = plat_gpu_mark_time(2 * i), b = plat_gpu_mark_time(2 * i + 1);
+        if (a && b && b >= a && b - a < 100000) kinds[mark_kind[i]].gpu_us += b - a;
+    }
+}
 int rgss_drawprof_on;
 static unsigned long drawprof_frames;
 
@@ -34,9 +46,10 @@ void rgss_drawprof_report(void) {
     printf("[draw] per frame:");
     for (int i = 0; i < KINDS; i++)
         if (kinds[i].fn && kinds[i].n)
-            printf(" %s %.2f ms (%lu)", kinds[i].name, kinds[i].us / 1000.0 / drawprof_frames, kinds[i].n / drawprof_frames);
+            printf(" %s %.2f ms (%lu, gpu %.2f ms)", kinds[i].name, kinds[i].us / 1000.0 / drawprof_frames,
+                   kinds[i].n / drawprof_frames, kinds[i].gpu_us / 1000.0 / drawprof_frames);
     printf("\n");
-    for (int i = 0; i < KINDS; i++) kinds[i].us = kinds[i].n = 0;
+    for (int i = 0; i < KINDS; i++) kinds[i].us = kinds[i].n = kinds[i].gpu_us = 0;
     drawprof_frames = 0;
 }
 
@@ -216,7 +229,10 @@ static void draw_one(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
         return;
     }
     unsigned long t = plat_time_us();
+    int m = marks_n < 127 ? marks_n++ : -1;
+    if (m >= 0) { mark_kind[m] = d->kind; plat_gpu_mark(2 * m); }
     d->draw(mrb, d, off_x, off_y);
+    if (m >= 0) plat_gpu_mark(2 * m + 1);
     kinds[d->kind].us += plat_time_us() - t;
     kinds[d->kind].n++;
 }
@@ -264,7 +280,8 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
 }
 
 void rgss_render_all(mrb_state *mrb) {
-    if (rgss_drawprof_on) drawprof_frames++;
+    collect_gpu_marks();
+    if (rgss_drawprof_on) { drawprof_frames++; marks_n = 0; marks_pending = 1; }
     rgss_render_group(mrb, NULL, 0, 0);
     rgss_device_transform();
 }

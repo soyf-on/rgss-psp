@@ -88,6 +88,11 @@ void plat_shutdown(void);
 
 // 0 once the user asked to quit (HOME on PSP, closing the window on desktop).
 int plat_running(void);
+// GPU timing (diagnostics): a marker in the drawing commands; its time (us,
+// when the GPU reached it) can be read once the frame has finished drawing,
+// i.e. after the next plat_begin_frame. 0..255; 0 = no time (desktop).
+void plat_gpu_mark(int id);
+unsigned long plat_gpu_mark_time(int id);
 
 // Reads input; call once per frame before plat_buttons().
 void plat_poll(void);

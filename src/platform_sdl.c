@@ -135,6 +135,9 @@ void plat_shutdown(void) {
     SDL_Quit();
 }
 
+void plat_gpu_mark(int id) { (void)id; }
+unsigned long plat_gpu_mark_time(int id) { (void)id; return 0; }
+
 int plat_running(void) { return running; }
 
 void plat_poll(void) {

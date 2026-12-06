@@ -188,6 +188,8 @@ void plat_report_memory(void) {
            audio_stat_seek[1], audio_stat_empty[1], audio_stat_late[1], mix_stat_se);
 }
 
+static void gpu_signal(int id); // (GPU timing markers, below)
+
 int plat_init(void) {
     // Log file next to the EBOOT; stderr shares the same stream (opening the
     // file twice made the two overwrite each other), flushed line by line so
@@ -210,6 +212,7 @@ int plat_init(void) {
     void *fbp1 = (void *)(BUF_W * PLAT_SCREEN_H * 4);
 
     sceGuInit();
+    sceGuSetCallback(GU_CALLBACK_SIGNAL, gpu_signal);
     sceGuStart(GU_DIRECT, gu_list);
     sceGuDrawBuffer(GU_PSM_8888, fbp0, BUF_W);
     sceGuDispBuffer(PLAT_SCREEN_W, PLAT_SCREEN_H, fbp1, BUF_W);
@@ -318,6 +321,14 @@ static void finish_previous(void) {
     gpu_pending = 0;
     free_deferred(); // the GPU is done with everything from earlier frames
 }
+
+static int list_room(int bytes);
+static volatile unsigned long gpu_marks[256];
+static void gpu_signal(int id) { gpu_marks[id & 255] = sceKernelGetSystemTimeLow(); }
+void plat_gpu_mark(int id) {
+    if (in_frame && list_room(64)) sceGuSignal(GU_SIGNAL_NOWAIT, id & 255);
+}
+unsigned long plat_gpu_mark_time(int id) { return gpu_marks[id & 255]; }
 
 void plat_begin_frame(unsigned clear_argb) {
     finish_previous();
