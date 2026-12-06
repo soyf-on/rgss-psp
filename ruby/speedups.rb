@@ -916,12 +916,7 @@ RUBY
   Spriteset_Map.class_eval do
     def update_characters
       refresh_characters if @map_id != $game_map.map_id
-      a = @character_sprites
-      i = 0
-      while i < a.length
-        a[i].update
-        i += 1
-      end
+      __rgss_update_sprites(@character_sprites)
     end
   end
 end

@@ -1479,6 +1479,22 @@ static mrb_value update_events_m(mrb_state *mrb, mrb_value self) {
     return mrb_int_value(mrb, 2 * i);
 }
 
+// __rgss_update_sprites(sprites): sprites.each {|s| s.update } for the
+// character sprites, calling the native Sprite_Character#update directly.
+// (Like Array#each: re-reads the length, so changes during the loop count.)
+static mrb_value update_sprites_m(mrb_state *mrb, mrb_value self) {
+    mrb_value list;
+    mrb_get_args(mrb, "A", &list);
+    static mrb_sym upd;
+    if (!upd) upd = mrb_intern_lit(mrb, "update");
+    for (mrb_int i = 0; i < RARRAY_LEN(list); i++) {
+        mrb_value sp = RARRAY_PTR(list)[i];
+        if (!mrb_immediate_p(sp) && is_native(mrb, sp, upd, sc_update)) sc_update(mrb, sp);
+        else mrb_funcall_argv(mrb, sp, upd, 0, NULL);
+    }
+    return list;
+}
+
 // --- Event searches ---------------------------------------------------------
 
 static mrb_bool same(mrb_state *mrb, mrb_value a, mrb_value b) {
@@ -1699,4 +1715,5 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_events_starting", events_starting, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, k, "__rgss_event_update", event_update_m, MRB_ARGS_NONE());
     mrb_define_method(mrb, k, "__rgss_update_events", update_events_m, MRB_ARGS_REQ(2));
+    mrb_define_method(mrb, k, "__rgss_update_sprites", update_sprites_m, MRB_ARGS_REQ(1));
 }
