@@ -65,6 +65,7 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
                rgss_perf.glyph_renders / 300, rgss_perf.glyph_hits / 300, rgss_perf.window_rebuilds / 300,
                skip_total, pace_div);
         skip_total = 0;
+        rgss_drawprof_report();
         plat_report_memory();
         plat_log_commit();
         sum_script = sum_draw = sum_end = max_total = 0;
@@ -169,7 +170,9 @@ static void render_frame_with(mrb_state *mrb, int frozen_alpha) {
     if (frozen) {
         draw_frozen(255);
     } else {
+        rgss_drawprof_on = frames_total % 10 == 0 && !plat_deterministic; // (timing every 10th frame)
         rgss_render_all(mrb);
+        rgss_drawprof_on = 0;
         if (frozen_alpha > 0) draw_frozen(frozen_alpha);
     }
     rgss_device_transform();

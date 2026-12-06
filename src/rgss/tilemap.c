@@ -160,13 +160,20 @@ static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int uppe
     int ty0 = top >= 0 ? top / TILE : -((-top + TILE - 1) / TILE);
     int tx1 = (left + area.width + TILE - 1) / TILE, ty1 = (top + area.height + TILE - 1) / TILE;
     int layers = m->zsize < 3 ? m->zsize : 3;
+    // map column/row of each visible tile, worked out once (wrapping on
+    // looping maps; divisions are slow on the PSP)
+    static int mxs[256], mys[256];
+    if (tx1 - tx0 >= 256) tx1 = tx0 + 255;
+    if (ty1 - ty0 >= 256) ty1 = ty0 + 255;
+    for (int tx = tx0; tx <= tx1; tx++) mxs[tx - tx0] = ((tx % m->xsize) + m->xsize) % m->xsize;
+    for (int ty = ty0; ty <= ty1; ty++) mys[ty - ty0] = ((ty % m->ysize) + m->ysize) % m->ysize;
 
     for (int z = 0; z < layers; z++) {
         for (int ty = ty0; ty <= ty1; ty++) {
-            int my = ((ty % m->ysize) + m->ysize) % m->ysize; // wraps (looping maps)
+            int my = mys[ty - ty0]; // wraps (looping maps)
             int dy = off_y + ty * TILE - t->oy;
             for (int tx = tx0; tx <= tx1; tx++) {
-                int mx = ((tx % m->xsize) + m->xsize) % m->xsize;
+                int mx = mxs[tx - tx0];
                 int id = rtable_get(m, mx, my, z);
                 if (id == 0 || is_star(t, id) != upper) continue;
                 add_tile(t, id, off_x + tx * TILE - t->ox, dy);
@@ -177,9 +184,9 @@ static void draw_pass(mrb_state *mrb, Tilemap *t, int off_x, int off_y, int uppe
         // Shadows go between layer 1 and layer 2: half-transparent black quarters.
         if (!upper && z == 1 && m->zsize > 3) {
             for (int ty = ty0; ty <= ty1; ty++) {
-                int my = ((ty % m->ysize) + m->ysize) % m->ysize;
+                int my = mys[ty - ty0];
                 for (int tx = tx0; tx <= tx1; tx++) {
-                    int mx = ((tx % m->xsize) + m->xsize) % m->xsize;
+                    int mx = mxs[tx - tx0];
                     int bits = rtable_get(m, mx, my, 3) & 0x0F;
                     if (!bits) continue;
                     int dx = off_x + tx * TILE - t->ox, dy = off_y + ty * TILE - t->oy;

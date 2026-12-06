@@ -102,6 +102,7 @@ struct Drawable {
     unsigned char layer;
     // Draws the object shifted by (off_x, off_y) (the viewport's position).
     void (*draw)(mrb_state *mrb, Drawable *self, int off_x, int off_y);
+    unsigned char kind;    // which draw function (diagnostics)
     // Calls rgss_mark_bitmap for every bitmap it shows (memory.c); optional.
     void (*mark)(mrb_state *mrb, Drawable *self);
     // Its rectangle on the game screen (windows, sprites), for showing small
@@ -110,7 +111,11 @@ struct Drawable {
 };
 
 // Call once when the object is created / disposed (or freed).
-void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int));
+void drawable_link_named(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int), const char *name);
+#define drawable_link(d, draw) drawable_link_named(d, draw, #draw)
+// Draw time per kind of object, measured on every 10th frame (diagnostics, [draw] log lines)
+extern int rgss_drawprof_on;
+void rgss_drawprof_report(void);
 void drawable_unlink(Drawable *d);
 
 enum { LAYER_UI = 0, LAYER_MAP = 1, LAYER_PLANE = 2, LAYER_MESSAGE = 3, LAYER_FIELD = 4 };

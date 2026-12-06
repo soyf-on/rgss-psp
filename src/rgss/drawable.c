@@ -6,14 +6,42 @@
 // everything else (windows, pictures, menus, battles) is shrunk evenly to fit.
 #include "rgss.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static Drawable *all;
 static unsigned next_id;
 
-void drawable_link(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int)) {
+// --- Draw time per kind (diagnostics) ---------------------------------------
+#define KINDS 8
+static struct { void (*fn)(mrb_state *, Drawable *, int, int); const char *name; unsigned long us, n; } kinds[KINDS];
+int rgss_drawprof_on;
+static unsigned long drawprof_frames;
+
+static unsigned char kind_of(void (*fn)(mrb_state *, Drawable *, int, int), const char *name) {
+    for (int i = 0; i < KINDS; i++) {
+        if (kinds[i].fn == fn) return (unsigned char)i;
+        if (!kinds[i].fn) { kinds[i].fn = fn; kinds[i].name = name; return (unsigned char)i; }
+    }
+    return KINDS - 1;
+}
+
+void rgss_drawprof_report(void) {
+    if (!drawprof_frames) return;
+    printf("[draw] per frame:");
+    for (int i = 0; i < KINDS; i++)
+        if (kinds[i].fn && kinds[i].n)
+            printf(" %s %.2f ms (%lu)", kinds[i].name, kinds[i].us / 1000.0 / drawprof_frames, kinds[i].n / drawprof_frames);
+    printf("\n");
+    for (int i = 0; i < KINDS; i++) kinds[i].us = kinds[i].n = 0;
+    drawprof_frames = 0;
+}
+
+void drawable_link_named(Drawable *d, void (*draw)(mrb_state *, Drawable *, int, int), const char *name) {
     d->id = next_id++;
     d->draw = draw;
+    d->kind = kind_of(draw, name);
     d->prev = NULL;
     d->next = all;
     if (all) all->prev = d;
@@ -129,6 +157,17 @@ void rgss_visible_area(RRect *out) {
     *out = (RRect){ x0, y0, x1 - x0, y1 - y0 };
 }
 
+static void draw_one(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
+    if (!rgss_drawprof_on || !strcmp(kinds[d->kind].name, "viewport_draw")) { // (a viewport times its children)
+        d->draw(mrb, d, off_x, off_y);
+        return;
+    }
+    unsigned long t = plat_time_us();
+    d->draw(mrb, d, off_x, off_y);
+    kinds[d->kind].us += plat_time_us() - t;
+    kinds[d->kind].n++;
+}
+
 // Draws every drawable whose viewport is `vp`, sorted, shifted by (off_x, off_y).
 // Viewports call this for their children; Graphics.update calls it with NULL.
 void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
@@ -161,15 +200,16 @@ void rgss_render_group(mrb_state *mrb, Viewport *vp, int off_x, int off_y) {
                 if (!(popup_mode && layer == LAYER_UI && d->bounds && d->bounds(d, &r) && popup_transform(&r)))
                     ui_transform();
             }
-            order[i]->draw(mrb, order[i], off_x, off_y);
+            draw_one(mrb, order[i], off_x, off_y);
         }
     } else {
-        for (i = 0; i < n; i++) order[i]->draw(mrb, order[i], off_x, off_y);
+        for (i = 0; i < n; i++) draw_one(mrb, order[i], off_x, off_y);
     }
     if (order != stack_buf) free(order);
 }
 
 void rgss_render_all(mrb_state *mrb) {
+    if (rgss_drawprof_on) drawprof_frames++;
     rgss_render_group(mrb, NULL, 0, 0);
     rgss_device_transform();
 }
