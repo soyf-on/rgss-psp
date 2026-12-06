@@ -53,9 +53,12 @@ void rgss_mark_all(mrb_state *mrb) {
 }
 
 int rgss_free_memory(mrb_state *mrb, int force) {
+    static long fruitless_at; // memory use when a periodic check last freed nothing
     long b = budget();
     if (!force && (b == 0 || memory_used() < b)) return 0;
     long before = memory_used();
+    // (periodic: not again until memory has grown since a check that found nothing)
+    if (!force && fruitless_at && before < fruitless_at + 256 * 1024) return 0;
     rgss_bitmap_recent_clear();
     rgss_mark_all(mrb);
     mrb_value n = mrb_funcall(mrb, mrb_top_self(mrb), "__rgss_free_cache", 0);
@@ -64,7 +67,13 @@ int rgss_free_memory(mrb_state *mrb, int force) {
         return 0;
     }
     int freed = mrb_integer_p(n) ? (int)mrb_integer(n) : 0;
+    // Disposing frees the pixels at once. A full collection (a long pause:
+    // ~160 ms on a PSP) only when an allocation failed and we're still over
+    // budget: for images dropped without dispose, which the incremental
+    // collector gets to anyway.
+    if (force && b && memory_used() >= b) mrb_full_gc(mrb); // (an allocation failed)
     plat_collect(); // actually release the pixel memory now
+    fruitless_at = (!force && !freed) ? memory_used() : 0;
     if (freed)
         printf("[memory] freed %d cached images: %ld KB -> %ld KB\n", freed, before / 1024, memory_used() / 1024);
     return freed;

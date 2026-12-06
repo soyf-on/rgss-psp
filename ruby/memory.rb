@@ -12,6 +12,5 @@ def __rgss_free_cache
     freed += 1
   end
   cache.delete_if { |_k, b| b.is_a?(Bitmap) && b.disposed? }
-  GC.start if freed > 0
   freed
 end

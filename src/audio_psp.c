@@ -13,7 +13,12 @@
 #include <unistd.h>
 
 #define MP3_FRAME 1152
-#define MIX_BLOCK 1024
+// Output blocks: 4 MP3 frames (~104 ms) for the BGM/BGS channels, ~46 ms for
+// the effects mixer. A block is all the audio hardware holds ahead, so the
+// threads must never take longer than that between two blocks; memory stick
+// reads (while the game loads images) could, and the gaps crackled.
+#define OUT_BLOCK (4 * MP3_FRAME)
+#define MIX_BLOCK 2048
 // Output volume of each hardware channel (0x8000 = full). The PSP adds the
 // BGM, BGS and effects channels together; at full volume loud, bass-heavy
 // music plus ambience went past the limit and crackled. ~-3 dB each.
@@ -41,7 +46,7 @@ typedef struct {
     int channel;                 // sceAudio channel
     unsigned char mp3buf[16 * 1024] __attribute__((aligned(64)));
     short pcmbuf[MP3_FRAME * 2 * 2] __attribute__((aligned(64)));
-    short outbuf[MP3_FRAME * 2] __attribute__((aligned(64)));
+    short outbuf[OUT_BLOCK * 2] __attribute__((aligned(64)));
     int outn;                    // samples waiting in outbuf
 } Stream;
 
@@ -157,7 +162,7 @@ static int stream_thread(SceSize args, void *argp) {
             audio_stat_empty[s - streams]++;
             if (!s->fed_eof) {
                 if (++s->errors > 200) {
-                    printf("[audio] decoder stuck (%08x) in %s\n", bytes, s->path);
+                    printf("[audio] decoder stuck (%08x) in %s at %ld\n", bytes, s->path, s->pos);
                     stream_close(s);
                 }
                 continue;
@@ -191,10 +196,10 @@ static int stream_thread(SceSize args, void *argp) {
             }
             s->outbuf[2 * s->outn] = (short)((pcm[2 * i] * v) >> 8);
             s->outbuf[2 * s->outn + 1] = (short)((pcm[2 * i + 1] * v) >> 8);
-            if (++s->outn == MP3_FRAME) {
+            if (++s->outn == OUT_BLOCK) {
                 static unsigned last[2];
                 unsigned now = sceKernelGetSystemTimeLow(), k = (unsigned)(s - streams);
-                if (last[k] && now - last[k] > 40000) audio_stat_late[k]++; // (a block is 26 ms)
+                if (last[k] && now - last[k] > 125000) audio_stat_late[k]++; // (a block is 104 ms)
                 sceAudioOutputBlocking(s->channel, OUT_VOL, s->outbuf);
                 last[k] = sceKernelGetSystemTimeLow();
                 s->outn = 0;
@@ -239,7 +244,7 @@ int plat_audio_init(void) {
         s->fd = -1;
         s->loop_end = -1;
         s->sema = sceKernelCreateSema("stream", 0, 0, 1, NULL);
-        s->channel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, MP3_FRAME, PSP_AUDIO_FORMAT_STEREO);
+        s->channel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, OUT_BLOCK, PSP_AUDIO_FORMAT_STEREO);
         SceUID th = sceKernelCreateThread(i ? "bgs" : "bgm", stream_thread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
         Stream *arg = s;
         if (th >= 0) sceKernelStartThread(th, sizeof arg, &arg);

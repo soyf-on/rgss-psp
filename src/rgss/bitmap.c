@@ -408,7 +408,16 @@ static long lz4_decode(const unsigned char *src, long srclen, unsigned char *dst
             memcpy(op, m, (size_t)ml);
             op += ml;
         } else {
-            while (ml--) *op++ = *m++; // overlapping (repeating) copy
+            // overlapping: a pattern of `off` bytes repeated (long runs in
+            // images, e.g. transparent areas). Copy what's there, which then
+            // doubles what can be copied in one go.
+            while (ml > 0) {
+                long n = op - m;
+                if (n > ml) n = ml;
+                memcpy(op, m, (size_t)n);
+                op += n;
+                ml -= n;
+            }
         }
     }
     return op - dst;
@@ -418,6 +427,10 @@ static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
 static unsigned long rd32(const unsigned char *p) { return rd16(p) | (unsigned long)rd16(p + 2) << 16; }
 
 // Loads <name>.rgi next to the PNG if there is one. 0 ok, 1 none/unusable, 2 out of memory.
+// split of .rgi loads (diagnostics, in [slow] log lines): file reading, LZ4, texture allocation
+unsigned long rgss_rgi_read_us, rgss_rgi_lz4_us, rgss_rgi_alloc_us, rgss_rgi_bytes, rgss_load_free_us, rgss_load_frees,
+    rgss_find_us;
+
 static int load_rgi(const char *png_path, Bitmap *b) {
 #ifndef PSP
     if (getenv("RGSS_NO_RGI")) return 1; // desktop testing: PNGs only
@@ -437,11 +450,17 @@ static int load_rgi(const char *png_path, Bitmap *b) {
         unsigned stride = rd16(h + 10);
         unsigned long raw_size = rd32(h + 12), clen = rd32(h + 16);
         if (w > 0 && ht > 0 && (bpp == 2 || bpp == 4) && raw_size == (unsigned long)stride * ht * bpp) {
+            unsigned long t0 = plat_time_us();
             tex = bpp == 2 ? plat_tex_create16(w, ht) : plat_tex_create(w, ht);
             comp = malloc(clen ? clen : 1);
+            unsigned long t1 = plat_time_us(), t2 = t1;
+            rgss_rgi_alloc_us += t1 - t0;
             if (!tex || !comp) {
                 result = 2;
             } else if (fread(comp, 1, clen, f) == clen) {
+                t2 = plat_time_us();
+                rgss_rgi_read_us += t2 - t1;
+                rgss_rgi_bytes += clen;
                 int tstride;
                 unsigned char *dst = bpp == 2 ? (unsigned char *)plat_tex_pixels16(tex, &tstride)
                                               : (unsigned char *)plat_tex_pixels(tex, &tstride);
@@ -461,6 +480,7 @@ static int load_rgi(const char *png_path, Bitmap *b) {
                 }
             }
             if (result == 0) {
+                rgss_rgi_lz4_us += plat_time_us() - t2;
                 b->tex = tex;
                 b->width = w;
                 b->height = ht;
@@ -530,7 +550,10 @@ static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
 
 static void load_image_timed(mrb_state *mrb, Bitmap *b, const char *path) {
     char real[512];
-    if (!find_image(path, real, sizeof real)) {
+    unsigned long tf = plat_time_us();
+    int found = find_image(path, real, sizeof real) != NULL;
+    rgss_find_us += plat_time_us() - tf;
+    if (!found) {
         printf("[file] image not found: %s\n", path);
         plat_log_commit();
         struct RClass *enoent = mrb_class_get_under(mrb, mrb_module_get(mrb, "Errno"), "ENOENT");
@@ -547,7 +570,10 @@ static void load_image_timed(mrb_state *mrb, Bitmap *b, const char *path) {
     if (recent_take(b, real)) return; // decoded already
     int r = load_rgi(real, b);
     if (r == 2) { // out of memory: free unused cached images and try once more
+        unsigned long t = plat_time_us();
         rgss_free_memory(mrb, 1);
+        rgss_load_free_us += plat_time_us() - t;
+        rgss_load_frees++;
         r = load_rgi(real, b);
     }
     if (r == 0) {
@@ -981,14 +1007,27 @@ static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
     if (shift == 0 || !b->tex) return self;
     int stride; // transparent black has no hue: only the drawn area can change
     uint32_t *px = write_or_raise(b, b->rx, b->ry, b->tw, b->th, &stride);
+    // The result only depends on the color: remembered (sheets repeat colors a
+    // lot, and the float math below is slow on a PSP). key = rgb + 1, 0 = empty.
+    static uint32_t memo_key[4096], memo_val[4096];
+    memset(memo_key, 0, sizeof memo_key);
     for (int y = b->ry; y < b->ry + b->th; y++) {
         for (int x = b->rx; x < b->rx + b->tw; x++) {
             uint32_t p = px[y * stride + x];
+            uint32_t rgb = p & 0xFFFFFF, slot = (rgb ^ (rgb >> 12)) & 4095;
+            if (memo_key[slot] == rgb + 1) {
+                px[y * stride + x] = memo_val[slot] | (p & 0xFF000000);
+                continue;
+            }
             int r = PX_R(p), g = PX_G(p), bl = PX_B(p);
             int mx = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
             int mn = r < g ? (r < bl ? r : bl) : (g < bl ? g : bl);
             int d = mx - mn;
-            if (d == 0) continue; // grey: no hue
+            if (d == 0) { // grey: no hue
+                memo_key[slot] = rgb + 1;
+                memo_val[slot] = rgb;
+                continue;
+            }
             float h;
             if (mx == r) h = 60.0f * (g - bl) / d;
             else if (mx == g) h = 60.0f * (bl - r) / d + 120;
@@ -1006,7 +1045,10 @@ static mrb_value bitmap_hue_change(mrb_state *mrb, mrb_value self) {
             case 4: rr = xfrac; gg = 0; bb = d; break;
             default: rr = d; gg = 0; bb = xfrac; break;
             }
-            px[y * stride + x] = PX((int)(rr + mn + 0.5f), (int)(gg + mn + 0.5f), (int)(bb + mn + 0.5f), PX_A(p));
+            uint32_t out = PX((int)(rr + mn + 0.5f), (int)(gg + mn + 0.5f), (int)(bb + mn + 0.5f), 0);
+            memo_key[slot] = rgb + 1;
+            memo_val[slot] = out;
+            px[y * stride + x] = out | (p & 0xFF000000);
         }
     }
     plat_tex_dirty(b->tex);
@@ -1030,8 +1072,15 @@ static mrb_value bitmap_copy(mrb_state *mrb, mrb_value self) {
     b->rx = src->rx; b->ry = src->ry; b->tw = src->tw; b->th = src->th;
     int ds;
     uint32_t *dp = pixels(b, &ds);
-    for (int y = 0; y < src->th; y++)
-        for (int x = 0; x < src->tw; x++) dp[y * ds + x] = read_px(src, x + src->rx, y + src->ry);
+    int ss; // whole rows at a time (what read_px gives, pixel by pixel)
+    if (plat_tex_is16(src->tex)) {
+        const uint16_t *sp = plat_tex_pixels16(src->tex, &ss);
+        for (int y = 0; y < src->th; y++)
+            for (int x = 0; x < src->tw; x++) dp[y * ds + x] = plat_px_from16(sp[y * ss + x]);
+    } else {
+        const uint32_t *sp = plat_tex_pixels(src->tex, &ss);
+        for (int y = 0; y < src->th; y++) memcpy(dp + (long)y * ds, sp + (long)y * ss, (size_t)src->tw * 4);
+    }
     plat_tex_dirty(b->tex);
     // A copied Font would otherwise be shared between the two bitmaps.
     return self;

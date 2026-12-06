@@ -31,6 +31,20 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
         printf("[slow] frame %u: script %lu ms (gc state %d, live %lu, live after mark %lu)\n", frames_total,
                script / 1000, (int)gc->state, (unsigned long)gc->live, (unsigned long)gc->live_after_mark);
     }
+    {   // image loading in slow frames: where the time went
+        extern unsigned long rgss_image_loads, rgss_image_load_us, rgss_rgi_read_us, rgss_rgi_lz4_us,
+            rgss_rgi_alloc_us, rgss_rgi_bytes, rgss_load_free_us, rgss_load_frees, rgss_find_us;
+        static unsigned long p_n, p_us, p_rd, p_lz, p_al, p_b, p_fu, p_fn, p_fi;
+        if (script > 100000 && rgss_image_loads != p_n)
+            printf("[slow]   images: %lu loads %lu ms (find %lu ms; .rgi: read %lu KB in %lu ms, unpack %lu ms, alloc %lu ms;"
+                   " out of memory %lu times, freeing %lu ms)\n",
+                   rgss_image_loads - p_n, (rgss_image_load_us - p_us) / 1000, (rgss_find_us - p_fi) / 1000,
+                   (rgss_rgi_bytes - p_b) / 1024, (rgss_rgi_read_us - p_rd) / 1000, (rgss_rgi_lz4_us - p_lz) / 1000,
+                   (rgss_rgi_alloc_us - p_al) / 1000, rgss_load_frees - p_fn, (rgss_load_free_us - p_fu) / 1000);
+        p_fu = rgss_load_free_us; p_fn = rgss_load_frees; p_fi = rgss_find_us;
+        p_n = rgss_image_loads; p_us = rgss_image_load_us; p_rd = rgss_rgi_read_us; p_lz = rgss_rgi_lz4_us;
+        p_al = rgss_rgi_alloc_us; p_b = rgss_rgi_bytes;
+    }
     unsigned long end = plat_wait_us; // waiting happens inside the frame calls
     unsigned long draw = (t_end - t_start) > end ? (t_end - t_start) - end : 0;
     plat_wait_us = 0;
