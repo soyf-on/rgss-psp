@@ -1,0 +1,88 @@
+diff --git a/include/mruby/variable.h b/include/mruby/variable.h
+index 3f5b80e..4b3bac6 100644
+--- a/include/mruby/variable.h
++++ b/include/mruby/variable.h
+@@ -56,6 +56,9 @@ MRB_API mrb_bool mrb_const_defined_at(mrb_state *mrb, mrb_value mod, mrb_sym id)
+  * @return The value of that global variable. May be nil
+  */
+ MRB_API mrb_value mrb_gv_get(mrb_state *mrb, mrb_sym sym);
++/* rgss-psp: lookups with a position hint (see variable.c) */
++MRB_API mrb_value mrb_gv_get_hint(mrb_state *mrb, mrb_sym sym, int *hint);
++MRB_API mrb_bool mrb_obj_iv_get_hint(mrb_state *mrb, struct RObject *obj, mrb_sym sym, int *hint, mrb_value *vp);
+ 
+ /**
+  * Set a global variable
+diff --git a/src/variable.c b/src/variable.c
+index 84ddc88..28bbfdf 100644
+--- a/src/variable.c
++++ b/src/variable.c
+@@ -1672,6 +1672,51 @@ mrb_gv_get(mrb_state *mrb, mrb_sym sym)
+   return mrb_nil_value();
+ }
+ 
++/* rgss-psp: lookups with a caller-kept position hint. Tables are sorted by
++   symbol, so a name is usually where it was last time (and objects with the
++   same variables have them at the same positions): one compare instead of a
++   binary search. A wrong or stale hint just falls back to the search. */
++static inline int
++iv_get_hint(iv_tbl *t, mrb_sym sym, int *hint, mrb_value *vp)
++{
++  if (t == NULL || t->alloc == 0 || t->size == 0) return 0;
++  mrb_sym *keys = (mrb_sym*)&t->ptr[t->alloc];
++  int h = *hint;
++  if (h >= 0 && h < t->size && keys[h] == sym) {
++    *vp = t->ptr[h];
++    return 1;
++  }
++  int lo = iv_bsearch_idx(keys, t->size, sym);
++  if (lo < t->size && keys[lo] == sym) {
++    *hint = lo;
++    *vp = t->ptr[lo];
++    return 1;
++  }
++  return 0;
++}
++
++MRB_API mrb_value
++mrb_gv_get_hint(mrb_state *mrb, mrb_sym sym, int *hint)
++{
++  mrb_value v;
++
++  if (iv_get_hint(mrb->globals, sym, hint, &v)) {
++    const struct gv_virtual *vt = gv_virtual_check(v);
++    if (vt) return vt->get(mrb);
++    return v;
++  }
++  return mrb_nil_value();
++}
++
++/* For objects whose variables are in a table (not shaped): FALSE if obj is
++   shaped or doesn't have the variable. */
++MRB_API mrb_bool
++mrb_obj_iv_get_hint(mrb_state *mrb, struct RObject *obj, mrb_sym sym, int *hint, mrb_value *vp)
++{
++  if (MRB_OBJ_SHAPED_P(obj)) return FALSE;
++  return iv_get_hint(obj->iv, sym, hint, vp);
++}
++
+ /* Whether a global variable has been assigned, for `defined?($g)`. */
+ mrb_bool
+ mrb_gv_defined(mrb_state *mrb, mrb_sym sym)
+diff --git a/src/vm.c b/src/vm.c
+index c1faed2..b743ddf 100644
+--- a/src/vm.c
++++ b/src/vm.c
+@@ -3241,7 +3241,12 @@ RETRY_TRY_BLOCK:
+     }
+ 
+     CASE(OP_GETGV, BB) {
+-      mrb_value val = mrb_gv_get(mrb, irep->syms[b]);
++      /* rgss-psp: a position hint per instruction (hashed by address) */
++      static struct { const mrb_code *pc; int hint; } gv_hints[512];
++      const mrb_code *gpc = ci->pc;
++      unsigned gh = ((uintptr_t)gpc >> 1) & 511;
++      if (gv_hints[gh].pc != gpc) { gv_hints[gh].pc = gpc; gv_hints[gh].hint = -1; }
++      mrb_value val = mrb_gv_get_hint(mrb, irep->syms[b], &gv_hints[gh].hint);
+       ci = mrb->c->ci;
+       regs[a] = val;
+       NEXT;

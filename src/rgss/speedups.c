@@ -29,7 +29,7 @@
 // through a big hash table, which is slow on the PSP's small CPU cache. Each
 // read site here remembers where the variable was for the last shape seen,
 // like the VM's own inline caches would.
-typedef struct { const mrb_iv_shape *shape; mrb_sym sym; int idx; } IvSite;
+typedef struct { const mrb_iv_shape *shape; mrb_sym sym; int idx; int hint; } IvSite;
 
 static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, IvSite *site) {
     if (mrb_type(obj) == MRB_TT_OBJECT) {
@@ -50,9 +50,23 @@ static inline mrb_value ivget_site(mrb_state *mrb, mrb_value obj, mrb_sym sym, I
             return mrb_undef_p(v) ? mrb_nil_value() : v;
         }
     }
+    // variables in a table (C-backed objects like Sprite): try where it was last time
+    if (mrb_type(obj) == MRB_TT_OBJECT || mrb_type(obj) == MRB_TT_CDATA) {
+        mrb_value v;
+        if (mrb_obj_iv_get_hint(mrb, mrb_obj_ptr(obj), sym, &site->hint, &v)) return v;
+    }
     return mrb_iv_get(mrb, obj, sym);
 }
 #define IVGET(mrb, obj, sym) ({ static IvSite site_; ivget_site(mrb, obj, sym, &site_); })
+// $global, the same way
+#define GVGET(mrb, sym) ({ static int hint_ = -1; mrb_gv_get_hint(mrb, sym, &hint_); })
+// Module::CONST defined in the module itself (else the normal lookup)
+static mrb_value const_hint(mrb_state *mrb, struct RClass *m, mrb_sym sym, int *hint) {
+    mrb_value v;
+    if (mrb_obj_iv_get_hint(mrb, (struct RObject *)m, sym, hint, &v)) return v;
+    return mrb_const_get(mrb, mrb_obj_value(m), sym);
+}
+#define CONSTGET(mrb, m, sym) ({ static int hint_ = -1; const_hint(mrb, m, sym, &hint_); })
 
 // obj.@sym = v, the same way (falls back to mrb_iv_set for new variables,
 // frozen objects and anything unusual, which raise or reshape as usual).
@@ -302,7 +316,7 @@ static mrb_value checked(mrb_state *mrb, mrb_value self, mrb_value fast, mrb_boo
 
 // Game_CharacterBase#screen_x: $game_map.adjust_x(@real_x) * 32 + 16
 static mrb_value screen_x(mrb_state *mrb, mrb_value self) {
-    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value gm = GVGET(mrb, sym_game_map);
     Num rx, a;
     if (iv_num(mrb, self, sym_real_x, &rx) && adjust(mrb, gm, rx, 0, &a))
         return checked(mrb, self, num_value(mrb, num_add(num_mul(a, num_int(32)), num_int(16))), TRUE,
@@ -313,7 +327,7 @@ static mrb_value screen_x(mrb_state *mrb, mrb_value self) {
 // Game_CharacterBase#screen_y:
 //   $game_map.adjust_y(@real_y) * 32 + 32 - shift_y - jump_height
 static mrb_value screen_y(mrb_state *mrb, mrb_value self) {
-    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value gm = GVGET(mrb, sym_game_map);
     Num ry, a;
     if (iv_num(mrb, self, sym_real_y, &ry) && adjust(mrb, gm, ry, 1, &a) &&
         is_original(mrb, self, O_SHIFT_Y) && is_original(mrb, self, O_OBJ_CHAR) &&
@@ -340,7 +354,7 @@ static mrb_value screen_y(mrb_state *mrb, mrb_value self) {
 //   ay = $game_map.adjust_y(@real_y) - Graphics.height / 2 / 32
 //   ax >= -dx && ax <= dx && ay >= -dy && ay <= dy
 static mrb_bool near_fast(mrb_state *mrb, mrb_value self, mrb_value dxv, mrb_value dyv, mrb_bool *out) {
-    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value gm = GVGET(mrb, sym_game_map);
     Num rx, ry, ax, ay;
     mrb_int gw, gh;
     if (mrb_integer_p(dxv) && mrb_integer_p(dyv) && iv_num(mrb, self, sym_real_x, &rx) &&
@@ -683,7 +697,7 @@ static mrb_bool call_dash(mrb_state *mrb, mrb_value ch);
 
 // $game_variables[id] (Game_Variables#[]: @data[id] || 0)
 static mrb_value variable(mrb_state *mrb, mrb_int id) {
-    mrb_value gv = mrb_gv_get(mrb, sym_game_variables);
+    mrb_value gv = GVGET(mrb, sym_game_variables);
     if (is_original(mrb, gv, O_VAR_GET)) {
         mrb_value data = IVGET(mrb, gv, sym_data);
         if (mrb_array_p(data)) {
@@ -710,7 +724,7 @@ static mrb_value char_rms(mrb_state *mrb, mrb_value self) {
     if (is_original(mrb, self, O_RMS_8DIR)) {
         static struct RClass *mc;
         if (!mc) mc = mrb_module_get(mrb, "MOVE_CONTROL");
-        mrb_value dp = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_plus);
+        mrb_value dp = CONSTGET(mrb, mc, sym_dash_plus);
         if (mrb_integer_p(dp)) {
             mrb_value v = variable(mrb, mrb_integer(dp));
             if (mrb_integer_p(v) && mrb_integer(v) <= 0) {
@@ -825,7 +839,7 @@ static mrb_value gp_dash_m(mrb_state *mrb, mrb_value self);
 
 // $game_switches[id], 0 on success
 static mrb_bool switch_get(mrb_state *mrb, mrb_int id, mrb_value *out) {
-    mrb_value gs = mrb_gv_get(mrb, sym_game_switches);
+    mrb_value gs = GVGET(mrb, sym_game_switches);
     if (!is_original(mrb, gs, O_SW_GET)) return FALSE;
     mrb_value data = IVGET(mrb, gs, sym_data);
     if (!mrb_array_p(data)) return FALSE;
@@ -839,7 +853,7 @@ static mrb_bool switch_get(mrb_state *mrb, mrb_int id, mrb_value *out) {
 static mrb_bool dash_blocked(mrb_state *mrb, mrb_value pl, mrb_bool *blocked) {
     *blocked = TRUE;
     if (mrb_test(IVGET(mrb, pl, sym_move_route_forcing))) return TRUE;
-    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value gm = GVGET(mrb, sym_game_map);
     if (!is_original(mrb, gm, O_GM_DISABLE_DASH)) return FALSE;
     mrb_value map = IVGET(mrb, gm, sym_map);
     if (!is_original(mrb, map, O_MAP_DISABLE_DASH)) return FALSE;
@@ -879,8 +893,8 @@ static mrb_bool gp_dash_fast(mrb_state *mrb, mrb_value pl, mrb_bool *out) {
     if (!is_original(mrb, pl, O_GP_DASH_8DIR) && !is_method(mrb, pl, sym_ruby_dash, O_GP_DASH_8DIR)) return FALSE;
     static struct RClass *mc;
     if (!mc) mc = mrb_module_get(mrb, "MOVE_CONTROL");
-    mrb_value seal = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_seal);
-    mrb_value rev = mrb_const_get(mrb, mrb_obj_value(mc), sym_dash_rev_c);
+    mrb_value seal = CONSTGET(mrb, mc, sym_dash_seal);
+    mrb_value rev = CONSTGET(mrb, mc, sym_dash_rev_c);
     mrb_value sv, rv;
     if (!mrb_integer_p(seal) || !mrb_integer_p(rev) || !switch_get(mrb, mrb_integer(seal), &sv)) return FALSE;
     if (mrb_true_p(sv)) { *out = FALSE; return TRUE; } // (`== true`: only true itself)
@@ -956,7 +970,7 @@ static mrb_bool dist_axis(mrb_state *mrb, mrb_value self, mrb_value gm, mrb_int 
 // distance_from_player:
 //   distance_x_from($game_player.x).abs + distance_y_from($game_player.y).abs
 static mrb_bool dfp_fast(mrb_state *mrb, mrb_value self, mrb_int *out) {
-    mrb_value pl = mrb_gv_get(mrb, sym_game_player), gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value pl = GVGET(mrb, sym_game_player), gm = GVGET(mrb, sym_game_map);
     if (!is_original(mrb, pl, A_X) || !is_original(mrb, pl, A_Y)) return FALSE;
     mrb_value px = IVGET(mrb, pl, sym_x), py = IVGET(mrb, pl, sym_y);
     mrb_int dx, dy;
@@ -1000,7 +1014,7 @@ static mrb_value call_reaction_distance(mrb_state *mrb, mrb_value self) {
         if (mrb_integer_p(v)) return mrb_int_value(mrb, mrb_integer(v) + 1);
         return mrb_funcall_argv(mrb, v, sym_next, 0, NULL);
     }
-    mrb_value pl = mrb_gv_get(mrb, sym_game_player);
+    mrb_value pl = GVGET(mrb, sym_game_player);
     if (call_dash(mrb, pl) && char_moving(mrb, pl))
         return IVGET(mrb, self, sym_rdist_dash);
     return IVGET(mrb, self, sym_rdist);
@@ -1024,7 +1038,7 @@ static mrb_value call_reaction(mrb_state *mrb, mrb_value self) {
 //   elsif @erased || $game_player.stealth? then @forming = false; false
 //   else true end
 static mrb_bool active_fast(mrb_state *mrb, mrb_value self) {
-    mrb_value gm = mrb_gv_get(mrb, sym_game_map);
+    mrb_value gm = GVGET(mrb, sym_game_map);
     mrb_value in = is_original(mrb, gm, O_GM_INTERP) ? IVGET(mrb, gm, sym_interpreter_iv)
                                                      : mrb_funcall_argv(mrb, gm, orig_mid[O_GM_INTERP], 0, NULL);
     mrb_bool running = is_original(mrb, in, O_RUNNING) ? !mrb_nil_p(IVGET(mrb, in, sym_fiber))
@@ -1032,7 +1046,7 @@ static mrb_bool active_fast(mrb_state *mrb, mrb_value self) {
     if (running) return FALSE;
     mrb_bool off = mrb_test(IVGET(mrb, self, sym_erased));
     if (!off) {
-        mrb_value pl = mrb_gv_get(mrb, sym_game_player), sc;
+        mrb_value pl = GVGET(mrb, sym_game_player), sc;
         if (is_original(mrb, pl, O_STEALTH) && mrb_integer_p(sc = IVGET(mrb, pl, sym_stealth_count)))
             off = mrb_integer(sc) != 0;
         else

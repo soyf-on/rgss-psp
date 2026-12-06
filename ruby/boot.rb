@@ -42,7 +42,7 @@ def load_data(path)
 end
 
 # Garbage collection in small steps spread over the frames (see
-# patches/mruby-gc-incremental-pace.patch): 8 units of work per allocated
+# patches/mruby-x1-gc-incremental-pace.patch): 8 units of work per allocated
 # object, at most ~2000 per step (about 1 ms on a PSP), a new cycle after the
 # heap grows by 20%. The defaults let the heap run out of free slots between
 # cycles, and the fallback full collection froze the game for ~160 ms every
