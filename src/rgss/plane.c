@@ -162,6 +162,15 @@ static void draw_plane(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     RRect area;
     rgss_viewport_area(p->base.viewport, &area);
     if (!p->base.viewport) rgss_visible_area(&area); // covers whatever is on screen in this layout
+    else { // only the part of the viewport the device shows (the map view is smaller than the game screen)
+        RRect vis;
+        rgss_visible_area(&vis);
+        int x0 = area.x > vis.x ? area.x : vis.x, y0 = area.y > vis.y ? area.y : vis.y;
+        int x1 = area.x + area.width < vis.x + vis.width ? area.x + area.width : vis.x + vis.width;
+        int y1 = area.y + area.height < vis.y + vis.height ? area.y + area.height : vis.y + vis.height;
+        if (x1 <= x0 || y1 <= y0) return;
+        area = (RRect){ x0, y0, x1 - x0, y1 - y0 };
+    }
     float tw = (float)(b->width * p->zoom_x), th = (float)(b->height * p->zoom_y);
     if (tw < 1 || th < 1) return;
     // Screen position of a tile's corner: area origin shifted back by ox/oy (+ viewport scroll).
