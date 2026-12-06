@@ -56,6 +56,7 @@ typedef struct {
     long r_start, r_len, r_head;
     volatile unsigned gen;       // bumped when the file or position changes
     SceUID lock;
+    char opath[512];             // the file the decoding thread has open (path is the next one)
     char rpath[512];             // the reader's file (its own handle)
     unsigned rgen;               // gen the reader's handle/position is for
 } Stream;
@@ -123,8 +124,11 @@ static int reader_thread(SceSize args, void *argp) {
             unsigned gen = s->gen;
             int want = s->active && s->ring && s->r_len < RING - (int)sizeof chunk;
             long pos = s->r_start + s->r_len, size = s->size;
-            int reopen = strcmp(s->rpath, s->path) != 0 || fds[k] < 0;
-            if (reopen) snprintf(s->rpath, sizeof s->rpath, "%s", s->path);
+            int reopen = strcmp(s->rpath, s->opath) != 0 || fds[k] < 0;
+            // (only note the new file when it is actually opened below: noting
+            // it while idle kept the old file's handle for the new name, so
+            // after the first moment every track played the first one's data)
+            if (want && pos < size && reopen) snprintf(s->rpath, sizeof s->rpath, "%s", s->opath);
             s->rgen = gen;
             sceKernelSignalSema(s->lock, 1);
             if (!want || pos >= size) continue;
@@ -208,6 +212,7 @@ static int stream_open(Stream *s) {
     if (s->fd < 0) return 0;
     sceKernelWaitSema(s->lock, 1, NULL);
     ring_reset(s, 0); // (a new file: the reader reopens and starts at its beginning)
+    snprintf(s->opath, sizeof s->opath, "%s", s->path);
     sceKernelSignalSema(s->lock, 1);
     SceMp3InitArg arg;
     memset(&arg, 0, sizeof arg);

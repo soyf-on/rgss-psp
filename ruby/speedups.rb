@@ -879,6 +879,84 @@ RUBY
   __rgss_note_original(Game_Event, :update, "ev_wrapper")
 end
 
+# Game_Map#refresh (every switch/variable/self-switch change asks for one):
+# each event's page found natively (__rgss_refresh_events), and the tile
+# events (__rgss_tile_events). Black Souls' soul marker sets a switch every
+# 3 frames while your souls lie on the ground, so this ran 20 times a second.
+{
+  "ge_refresh" => [:Game_Event, :refresh, <<'RUBY'],
+  def refresh
+    new_page = @erased ? nil : find_proper_page
+    setup_page(new_page) if !new_page || new_page != @page
+  end
+RUBY
+  "find_proper_page" => [:Game_Event, :find_proper_page, "  def find_proper_page\n    @event.pages.reverse.find {|page| conditions_met?(page) }\n  end\n"],
+  "conditions_met?" => [:Game_Event, :conditions_met?, <<'RUBY'],
+  def conditions_met?(page)
+    c = page.condition
+    if c.switch1_valid
+      return false unless $game_switches[c.switch1_id]
+    end
+    if c.switch2_valid
+      return false unless $game_switches[c.switch2_id]
+    end
+    if c.variable_valid
+      return false if $game_variables[c.variable_id] < c.variable_value
+    end
+    if c.self_switch_valid
+      key = [@map_id, @event.id, c.self_switch_ch]
+      return false if $game_self_switches[key] != true
+    end
+    if c.item_valid
+      item = $data_items[c.item_id]
+      return false unless $game_party.has_item?(item)
+    end
+    if c.actor_valid
+      actor = $game_actors[c.actor_id]
+      return false unless $game_party.members.include?(actor)
+    end
+    return true
+  end
+RUBY
+  "self_switches_get" => [:Game_SelfSwitches, :[], "  def [](key)\n    @data[key] == true\n  end\n"],
+  "tile?" => [:Game_CharacterBase, :tile?, "  # ● タイル判定\n  #--------------------------------------------------------------------------\n  def tile?\n    @tile_id > 0 && @priority_type == 0\n  end\n"],
+  "tile_c" => [:Game_Character, :tile?, "class Game_Character\n  #--------------------------------------------------------------------------\n  # ○ タイル判定\n  #--------------------------------------------------------------------------\n  def tile?\n    @tile_id > 0 && @priority_type == 0\n  end\n"],
+}.each do |slot, (klass, meth, original)|
+  __rgss_speedup(original) do
+    __rgss_note_original(Object.const_get(klass), meth, slot) if Object.const_defined?(klass)
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def refresh
+    @events.each_value {|event| event.refresh }
+    @common_events.each {|event| event.refresh }
+    refresh_tile_events
+    @need_refresh = false
+  end
+RUBY
+  Game_Map.class_eval do
+    def refresh
+      __rgss_refresh_events(@events)
+      @common_events.each {|event| event.refresh }
+      refresh_tile_events
+      @need_refresh = false
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def refresh_tile_events
+    @tile_events = @events.values.select {|event| event.tile? }
+  end
+RUBY
+  Game_Map.class_eval do
+    def refresh_tile_events
+      @tile_events = __rgss_tile_events(@events)
+    end
+  end
+end
+
 __rgss_speedup(<<'RUBY') do
   def update_events
     @events.each_value {|event| event.update }
@@ -924,11 +1002,19 @@ end
 # Called by boot.rb after each game script.
 def __rgss_apply_speedups(code)
   return if __rgss_speedups_off?
-  # Only entries whose original's first line is a line of this script can
-  # match (checked for all at once in C); those are then searched for fully.
-  $__rgss_speedup_first_lines ||= $__rgss_speedups.map { |_crlf, lf, _install| lf.first.split("\n").first }
-  __rgss_lines_present(code, $__rgss_speedup_first_lines).each do |i|
-    crlf, lf, install = $__rgss_speedups[i]
+  # Quick filter (checked for all entries at once in C): an entry can only
+  # match if a whole line from inside its original (not the first or last
+  # line, which may be partial) is a line of this script. Entries without
+  # such a line are always searched for fully.
+  $__rgss_speedup_lines ||= $__rgss_speedups.map do |_crlf, lf, _install|
+    inner = lf.first.split("\n", -1)[1...-1] || []
+    inner.max_by { |l| l.strip.size } if inner.any? { |l| !l.strip.empty? }
+  end
+  present = {}
+  __rgss_lines_present(code, $__rgss_speedup_lines).each { |i| present[i] = true }
+  $__rgss_speedups.each_with_index do |entry, i|
+    next unless present[i] || $__rgss_speedup_lines[i].nil?
+    crlf, lf, install = entry
     next unless crlf.all? { |piece| code.include?(piece) } || lf.all? { |piece| code.include?(piece) }
     install.call
     puts "[speedup] #{lf.first.strip.split("\n").first}"

@@ -129,6 +129,8 @@ enum {
     // Game_Event#update (default), Game_Character#update (the symbol script's), check_event_trigger_auto
     O_GE_UPDATE, O_GC_UPDATE_SYM, O_CETA,
     O_EV_WRAPPER, // Game_Event#update as ruby/speedups.rb makes it (__rgss_event_update + interpreter)
+    // Game_Map#refresh: Game_Event#refresh and what it calls, Game_SelfSwitches#[], tile? (both versions)
+    O_GE_REFRESH, O_GE_FPP, O_GE_COND, O_SS_GET, O_TILE, O_TILE_C,
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -152,6 +154,7 @@ static const char *const slot_names[O_COUNT] = {
     "gp_dash", "gp_dash_8dir", "switches_get", "disable_dash?", "map_disable_dashing", "gp_vehicle", "gm_vehicle",
     "ge_update", "gc_update_sym", "check_event_trigger_auto",
     "ev_wrapper",
+    "ge_refresh", "find_proper_page", "conditions_met?", "self_switches_get", "tile?", "tile_c",
 };
 static mrb_method_t orig[O_COUNT];
 static uint32_t notes_gen; // bumped when an original is recorded (cached answers depend on them)
@@ -1606,6 +1609,113 @@ static mrb_value events_starting(mrb_state *mrb, mrb_value self) {
     return mrb_nil_value();
 }
 
+// --- Game_Map#refresh ---------------------------------------------------------
+
+static mrb_sym sym_event_iv, sym_pages, sym_condition, sym_page_iv, sym_map_id_iv, sym_id_iv, sym_setup_page,
+    sym_game_self_switches, sym_neq, sym_lt, sym_c_sw1v, sym_c_sw2v, sym_c_varv, sym_c_ssv, sym_c_itemv,
+    sym_c_actorv, sym_c_sw1, sym_c_sw2, sym_c_var, sym_c_val, sym_c_ssch;
+
+// $game_switches[id], truthy or not (Game_Switches#[] is `@data[id] || false`)
+static mrb_bool switch_on(mrb_state *mrb, mrb_value id) {
+    mrb_value v;
+    if (mrb_integer_p(id) && switch_get(mrb, mrb_integer(id), &v)) return mrb_test(v);
+    return mrb_test(mrb_funcall_argv(mrb, GVGET(mrb, sym_game_switches), orig_mid[O_SW_GET], 1, &id));
+}
+
+// conditions_met?(page) as Game_Event's original does it. Pages with an item or
+// actor condition are left to the Ruby method.
+static mrb_bool page_ok(mrb_state *mrb, mrb_value ev, mrb_value page) {
+    mrb_value c = IVGET(mrb, page, sym_condition);
+    if (mrb_immediate_p(c) || mrb_test(IVGET(mrb, c, sym_c_itemv)) || mrb_test(IVGET(mrb, c, sym_c_actorv)))
+        return mrb_test(mrb_funcall_argv(mrb, ev, orig_mid[O_GE_COND], 1, &page));
+    if (mrb_test(IVGET(mrb, c, sym_c_sw1v)) && !switch_on(mrb, IVGET(mrb, c, sym_c_sw1))) return FALSE;
+    if (mrb_test(IVGET(mrb, c, sym_c_sw2v)) && !switch_on(mrb, IVGET(mrb, c, sym_c_sw2))) return FALSE;
+    if (mrb_test(IVGET(mrb, c, sym_c_varv))) {
+        mrb_value id = IVGET(mrb, c, sym_c_var), want = IVGET(mrb, c, sym_c_val), v;
+        if (mrb_integer_p(id)) v = variable(mrb, mrb_integer(id));
+        else v = mrb_funcall_argv(mrb, GVGET(mrb, sym_game_variables), orig_mid[O_VAR_GET], 1, &id);
+        Num a, b;
+        mrb_bool less = (to_num(v, &a) && to_num(want, &b)) ? num_lt(a, b)
+                                                            : mrb_test(mrb_funcall_argv(mrb, v, sym_lt, 1, &want));
+        if (less) return FALSE;
+    }
+    if (mrb_test(IVGET(mrb, c, sym_c_ssv))) {
+        mrb_value key = mrb_ary_new_capa(mrb, 3);
+        mrb_ary_push(mrb, key, IVGET(mrb, ev, sym_map_id_iv));
+        mrb_ary_push(mrb, key, IVGET(mrb, IVGET(mrb, ev, sym_event_iv), sym_id_iv));
+        mrb_ary_push(mrb, key, IVGET(mrb, c, sym_c_ssch));
+        mrb_value ss = GVGET(mrb, sym_game_self_switches), v;
+        if (is_original(mrb, ss, O_SS_GET) && mrb_hash_p(IVGET(mrb, ss, sym_data))) {
+            v = mrb_hash_get(mrb, IVGET(mrb, ss, sym_data), key);
+            v = mrb_bool_value(mrb_obj_eq(mrb, v, mrb_true_value()) || (!mrb_immediate_p(v) && mrb_equal(mrb, v, mrb_true_value())));
+        } else {
+            v = mrb_funcall_argv(mrb, ss, orig_mid[O_SS_GET], 1, &key);
+        }
+        mrb_value t = mrb_true_value();
+        if (mrb_true_p(v)) return TRUE; // (true != true; false/nil != true: a boolean's != is fixed)
+        if (mrb_false_p(v) || mrb_test(mrb_funcall_argv(mrb, v, sym_neq, 1, &t))) return FALSE;
+    }
+    return TRUE;
+}
+
+// Game_Event#refresh:
+//   new_page = @erased ? nil : find_proper_page   (@event.pages.reverse.find {|page| conditions_met?(page) })
+//   setup_page(new_page) if !new_page || new_page != @page
+static void event_refresh(mrb_state *mrb, mrb_value ev) {
+    if (!(is_original(mrb, ev, O_GE_REFRESH) && is_original(mrb, ev, O_GE_FPP) && is_original(mrb, ev, O_GE_COND))) {
+        mrb_funcall_argv(mrb, ev, orig_mid[O_GE_REFRESH], 0, NULL);
+        return;
+    }
+    mrb_value page = mrb_nil_value();
+    if (!mrb_test(IVGET(mrb, ev, sym_erased))) {
+        mrb_value e = IVGET(mrb, ev, sym_event_iv), pages = mrb_immediate_p(e) ? e : IVGET(mrb, e, sym_pages);
+        if (!mrb_array_p(pages)) { // (not as expected: all of it from Ruby)
+            mrb_funcall_argv(mrb, ev, orig_mid[O_GE_REFRESH], 0, NULL);
+            return;
+        }
+        pages = mrb_ary_new_from_values(mrb, RARRAY_LEN(pages), RARRAY_PTR(pages)); // (`reverse` copies too)
+        for (mrb_int i = RARRAY_LEN(pages) - 1; i >= 0; i--) {
+            mrb_value p = RARRAY_PTR(pages)[i];
+            if (page_ok(mrb, ev, p)) { page = p; break; }
+        }
+    }
+    mrb_value cur = IVGET(mrb, ev, sym_page_iv);
+    if (mrb_test(page) && (mrb_obj_eq(mrb, page, cur) || !mrb_test(mrb_funcall_argv(mrb, page, sym_neq, 1, &cur))))
+        return;
+    mrb_funcall_argv(mrb, ev, sym_setup_page, 1, &page);
+}
+
+// __rgss_refresh_events(events) == events.each_value {|event| event.refresh }
+static mrb_value refresh_events_m(mrb_state *mrb, mrb_value self) {
+    mrb_value hash;
+    mrb_get_args(mrb, "o", &hash);
+    mrb_value list = events_of(mrb, hash);
+    int ai = mrb_gc_arena_save(mrb);
+    for (mrb_int i = 0; i < RARRAY_LEN(list); i++) {
+        event_refresh(mrb, RARRAY_PTR(list)[i]);
+        mrb_gc_arena_restore(mrb, ai);
+    }
+    return mrb_nil_value();
+}
+
+// __rgss_tile_events(events) == events.values.select {|event| event.tile? }
+// (tile?: @tile_id > 0 && @priority_type == 0)
+static mrb_value tile_events_m(mrb_state *mrb, mrb_value self) {
+    mrb_value hash;
+    mrb_get_args(mrb, "o", &hash);
+    mrb_value list = events_of(mrb, hash), out = mrb_ary_new(mrb);
+    for (mrb_int i = 0; i < RARRAY_LEN(list); i++) {
+        mrb_value ev = RARRAY_PTR(list)[i], t = IVGET(mrb, ev, sym_tile_id), pr = IVGET(mrb, ev, sym_priority_type);
+        mrb_bool tile;
+        if ((is_original(mrb, ev, O_TILE) || is_original(mrb, ev, O_TILE_C)) && mrb_integer_p(t) && mrb_integer_p(pr))
+            tile = mrb_integer(t) > 0 && mrb_integer(pr) == 0;
+        else
+            tile = mrb_test(mrb_funcall_argv(mrb, ev, orig_mid[O_TILE], 0, NULL));
+        if (tile) mrb_ary_push(mrb, out, ev);
+    }
+    return out;
+}
+
 // __rgss_alloc_counts -> array of objects allocated so far, by type (dev)
 extern uint32_t mrb_alloc_count[32];
 static mrb_value alloc_counts(mrb_state *mrb, mrb_value self) {
@@ -1699,6 +1809,7 @@ void rgss_init_speedups(mrb_state *mrb) {
         "dash?", "dash?", "[]", "disable_dash?", "disable_dashing", "vehicle", "vehicle",
         "update", "update", "check_event_trigger_auto",
         "update",
+        "refresh", "find_proper_page", "conditions_met?", "[]", "tile?", "tile?",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -1760,6 +1871,13 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_boat, "boat"); S(sym_ship, "ship"); S(sym_airship, "airship"); S(sym_press, "press?");
     S(sym_dash_rev, "dash_rev?"); S(sym_dash_seal, "DASH_SEAL"); S(sym_dash_rev_c, "DASH_REV");
     S(sym_ruby_dash, "__rgss_ruby_dash?"); S(sym_game_switches, "$game_switches");
+    S(sym_event_iv, "@event"); S(sym_pages, "@pages"); S(sym_condition, "@condition"); S(sym_page_iv, "@page");
+    S(sym_map_id_iv, "@map_id"); S(sym_id_iv, "@id"); S(sym_setup_page, "setup_page");
+    S(sym_game_self_switches, "$game_self_switches"); S(sym_neq, "!="); S(sym_lt, "<");
+    S(sym_c_sw1v, "@switch1_valid"); S(sym_c_sw2v, "@switch2_valid"); S(sym_c_varv, "@variable_valid");
+    S(sym_c_ssv, "@self_switch_valid"); S(sym_c_itemv, "@item_valid"); S(sym_c_actorv, "@actor_valid");
+    S(sym_c_sw1, "@switch1_id"); S(sym_c_sw2, "@switch2_id"); S(sym_c_var, "@variable_id");
+    S(sym_c_val, "@variable_value"); S(sym_c_ssch, "@self_switch_ch");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));
@@ -1772,4 +1890,6 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_event_update", event_update_m, MRB_ARGS_NONE());
     mrb_define_method(mrb, k, "__rgss_update_events", update_events_m, MRB_ARGS_REQ(2));
     mrb_define_method(mrb, k, "__rgss_update_sprites", update_sprites_m, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, k, "__rgss_refresh_events", refresh_events_m, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, k, "__rgss_tile_events", tile_events_m, MRB_ARGS_REQ(1));
 }
