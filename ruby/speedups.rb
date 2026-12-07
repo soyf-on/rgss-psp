@@ -971,6 +971,94 @@ RUBY
   end
 end
 
+# Game_Interpreter: the command's method by a remembered symbol instead of a
+# new "command_N" string per command; command_skip natively; switch and
+# variable conditions (command_111) natively, other conditions in Ruby.
+__rgss_speedup(<<'RUBY') do
+  def execute_command
+    command = @list[@index]
+    @params = command.parameters
+    @indent = command.indent
+    method_name = "command_#{command.code}"
+    send(method_name) if respond_to?(method_name)
+  end
+RUBY
+  Game_Interpreter.class_eval do
+    def execute_command
+      command = @list[@index]
+      @params = command.parameters
+      @indent = command.indent
+      method_name = __rgss_command_name(command.code)
+      send(method_name) if respond_to?(method_name)
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def rgss3_execute_command
+    command = @list[@index]
+    @params = command.parameters
+    @indent = command.indent
+    method_name = "command_#{command.code}"
+    send(method_name) if respond_to?(method_name)
+  end
+RUBY
+  Game_Interpreter.class_eval do
+    def rgss3_execute_command
+      command = @list[@index]
+      @params = command.parameters
+      @indent = command.indent
+      method_name = __rgss_command_name(command.code)
+      send(method_name) if respond_to?(method_name)
+    end
+  end
+end
+
+__rgss_speedup(<<'RUBY') do
+  def command_skip
+    @index += 1 while @list[@index + 1].indent > @indent
+  end
+RUBY
+  __rgss_install_native(Game_Interpreter, :command_skip)
+end
+
+__rgss_speedup([<<'RUBY',
+  def command_111
+    result = false
+    case @params[0]
+    when 0  # スイッチ
+      result = ($game_switches[@params[1]] == (@params[2] == 0))
+    when 1  # 変数
+      value1 = $game_variables[@params[1]]
+      if @params[2] == 0
+        value2 = @params[3]
+      else
+        value2 = $game_variables[@params[3]]
+      end
+      case @params[4]
+      when 0  # と同値
+        result = (value1 == value2)
+      when 1  # 以上
+        result = (value1 >= value2)
+      when 2  # 以下
+        result = (value1 <= value2)
+      when 3  # 超
+        result = (value1 > value2)
+      when 4  # 未満
+        result = (value1 < value2)
+      when 5  # 以外
+        result = (value1 != value2)
+      end
+RUBY
+  "    when 13  # 乗り物\n      result = ($game_player.vehicle == $game_map.vehicles[@params[1]])\n    end\n    @branch[@indent] = result\n    command_skip if !@branch[@indent]\n  end\n"]) do
+  Game_Interpreter.class_eval do
+    alias __rgss_ruby_command_111 command_111
+    def command_111
+      __rgss_command_111_fast || __rgss_ruby_command_111
+    end
+  end
+end
+
 __rgss_speedup(<<'RUBY') do
   def update_events
     @events.each_value {|event| event.update }

@@ -537,6 +537,7 @@ static int load_rgi(const char *png_path, Bitmap *b) {
         unsigned long raw_size = rd32(h + 12), clen = rd32(h + 16);
         if (w > 0 && ht > 0 && (bpp == 2 || bpp == 4) && raw_size == (unsigned long)stride * ht * bpp) {
             unsigned long t0 = plat_time_us();
+            plat_tex_next_uncleared(); // (the whole raw size is decoded into it, or it's thrown away)
             tex = bpp == 2 ? plat_tex_create16(w, ht) : plat_tex_create(w, ht);
             comp = malloc(clen ? clen : 1);
             unsigned long t1 = plat_time_us(), t2 = t1;
@@ -553,6 +554,7 @@ static int load_rgi(const char *png_path, Bitmap *b) {
                 if ((unsigned)tstride == stride) { // straight into the texture
                     if (lz4_decode(comp, (long)clen, dst, (long)raw_size) == (long)raw_size) result = 0;
                 } else { // (another row layout: through a temporary buffer)
+                    memset(dst, 0, (size_t)tstride * ht * bpp); // (its padding isn't written below)
                     unsigned char *tmp = malloc(raw_size);
                     if (!tmp) result = 2;
                     else {

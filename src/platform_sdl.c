@@ -62,6 +62,8 @@ static SDL_BlendMode blend_add, blend_sub;
 static const char *shot_path;
 int plat_deterministic;
 long plat_reserved_free(void) { return 0; }
+void *plat_temp_alloc(size_t size) { return malloc(size); }
+void plat_temp_free(void *p) { free(p); }
 void plat_sleep_us(unsigned long us) { SDL_Delay((Uint32)((us + 999) / 1000)); }
 static long shot_frames[64], frame_no;
 static int nshots;
@@ -268,6 +270,8 @@ void plat_clip_reset(void) {
 }
 
 // ABGR1555 = the PSP's 5551 layout (R in the low bits, alpha on top).
+void plat_tex_next_uncleared(void) {} // (always cleared here: cheap on a PC)
+
 PlatTexture *plat_tex_create16(int w, int h) {
     PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;

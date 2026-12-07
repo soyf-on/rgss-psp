@@ -3,6 +3,7 @@
 #ifndef PLATFORM_H
 #define PLATFORM_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 // The device's screen (the PSP's LCD; the desktop window imitates it). On
@@ -67,6 +68,11 @@ extern int plat_deterministic;
 // Bytes of memory set aside for textures but not in use (the PSP's
 // big-texture region); 0 on desktop.
 long plat_reserved_free(void);
+// A temporary buffer (e.g. a data file while it's parsed): from the heap, or
+// when that has no piece big enough, from the big-texture region. Free it
+// before the next texture is created. NULL if neither has room.
+void *plat_temp_alloc(size_t size);
+void plat_temp_free(void *p);
 
 // Prints memory use to the log (for crash reports).
 void plat_report_memory(void);
@@ -134,6 +140,9 @@ PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL i
 // one converts it to 32-bit first, so CPU drawing code needn't care;
 // plat_tex_pixels16 gives the raw 16-bit pixels (reading/filling only).
 PlatTexture *plat_tex_create16(int w, int h);
+// The next plat_tex_create/create16 may skip zero-filling: the caller writes
+// every pixel (including the row padding) itself before it's used.
+void plat_tex_next_uncleared(void);
 int plat_tex_is16(PlatTexture *t);
 uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride);
 

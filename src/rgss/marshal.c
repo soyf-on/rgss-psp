@@ -738,20 +738,38 @@ static mrb_value k_load_data(mrb_state *mrb, mrb_value self) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fclose(f);
-    // Into a Ruby string (no second copy). When memory is short (no room for
-    // the file and the objects made from it, ~4x its size), free unused cached
-    // images and collect first: after a few busy maps a map could otherwise
-    // fail to load ("can't read Data/MapNNN.rvdata2" / NoMemoryError). Data
-    // files load during transfers and scene changes, behind a fade.
-    void *probe = n > 0 ? malloc((size_t)n * 4) : NULL;
-    if (n > 0 && !probe) rgss_free_memory(mrb, 1);
+    // The file in one buffer while it's parsed. When memory is short (no room
+    // for it and the objects made from it, ~4x its size), unused cached images
+    // are freed and memory collected first; and with the heap in too many small
+    // pieces for one big buffer, it comes from the big-texture region: after
+    // a few busy maps a map could otherwise fail to load ("can't read
+    // Data/MapNNN.rvdata2" / NoMemoryError). Data files load during transfers
+    // and scene changes, behind a fade.
+    static char *pending; // (a buffer whose parse raised: freed on the next call)
+    plat_temp_free(pending);
+    pending = NULL;
+    if (n <= 0) mrb_raisef(mrb, E_RUNTIME_ERROR, "can't read %s", path);
+    void *probe = malloc((size_t)n * 4);
+    if (!probe) rgss_free_memory(mrb, 1);
     free(probe);
-    mrb_value s = mrb_str_new(mrb, NULL, n > 0 ? (size_t)n : 0); // (mruby collects and retries on failure)
+    char *buf = plat_temp_alloc((size_t)n);
+    if (!buf) {
+        mrb_full_gc(mrb);
+        buf = plat_temp_alloc((size_t)n);
+    }
+    if (!buf) mrb_raisef(mrb, E_RUNTIME_ERROR, "out of memory loading %s", path);
     f = fopen(found, "rb");
-    size_t got = f && n > 0 ? fread(RSTRING_PTR(s), 1, (size_t)n, f) : 0;
+    size_t got = f ? fread(buf, 1, (size_t)n, f) : 0;
     if (f) fclose(f);
-    if (n <= 0 || got != (size_t)n) mrb_raisef(mrb, E_RUNTIME_ERROR, "can't read %s", path);
-    return marshal_load_bytes(mrb, RSTRING_PTR(s), (size_t)RSTRING_LEN(s));
+    if (got != (size_t)n) {
+        plat_temp_free(buf);
+        mrb_raisef(mrb, E_RUNTIME_ERROR, "can't read %s", path);
+    }
+    pending = buf;
+    mrb_value r = marshal_load_bytes(mrb, buf, (size_t)n);
+    pending = NULL;
+    plat_temp_free(buf);
+    return r;
 }
 
 static mrb_value k_save_data(mrb_state *mrb, mrb_value self) {

@@ -559,21 +559,50 @@ static int in_arena(const void *p) {
     return arena && (const uint8_t *)p >= arena && (const uint8_t *)p < arena + arena_size;
 }
 
-static void arena_compact(void) {
-    uint8_t *cursor = arena;
-    for (int i = 0; i < nblocks; i++) {
-        ArenaBlock *b = &blocks[i];
-        if (b->p != cursor) {
-            memmove(cursor, b->p, b->size);
-            PlatTexture *t = b->owner;
-            if (t) {
-                if ((uint8_t *)t->px == b->p) t->px = (uint32_t *)cursor;
-                else if ((uint8_t *)t->px16 == b->p) t->px16 = (uint16_t *)cursor;
-                t->dirty = 1; // written back from the CPU cache before the GPU reads it
-            }
-            b->p = cursor;
+static void arena_move(ArenaBlock *b, uint8_t *to) {
+    if (b->p == to) return;
+    memmove(to, b->p, b->size);
+    PlatTexture *t = b->owner;
+    if (t) {
+        if ((uint8_t *)t->px == b->p) t->px = (uint32_t *)to;
+        else if ((uint8_t *)t->px16 == b->p) t->px16 = (uint16_t *)to;
+        t->dirty = 1; // written back from the CPU cache before the GPU reads it
+    }
+    b->p = to;
+}
+
+// Slides textures together until there's a gap of `need` bytes, from the
+// region's start (down) or its end (up), whichever moves fewer bytes: sliding
+// everything moved up to 14 MB (~140 ms on a PSP) for one new image.
+static void arena_make_room(size_t need) {
+    long cost_down = -1, cost_up = -1;
+    int stop_down = -1, stop_up = -1;
+    { // simulate: down from the start
+        uint8_t *cursor = arena;
+        long moved = 0;
+        for (int i = 0; i < nblocks; i++) {
+            if (blocks[i].p != cursor) moved += (long)blocks[i].size;
+            cursor += blocks[i].size;
+            uint8_t *next = i + 1 < nblocks ? blocks[i + 1].p : arena + arena_size;
+            if ((size_t)(next - cursor) >= need) { cost_down = moved; stop_down = i; break; }
         }
-        cursor += b->size;
+    }
+    { // simulate: up from the end
+        uint8_t *cursor = arena + arena_size;
+        long moved = 0;
+        for (int i = nblocks - 1; i >= 0; i--) {
+            cursor -= blocks[i].size;
+            if (blocks[i].p != cursor) moved += (long)blocks[i].size;
+            uint8_t *prev = i > 0 ? blocks[i - 1].p + blocks[i - 1].size : arena;
+            if ((size_t)(cursor - prev) >= need) { cost_up = moved; stop_up = i; break; }
+        }
+    }
+    if (cost_down >= 0 && (cost_up < 0 || cost_down <= cost_up)) {
+        uint8_t *cursor = arena;
+        for (int i = 0; i <= stop_down; i++) { arena_move(&blocks[i], cursor); cursor += blocks[i].size; }
+    } else if (cost_up >= 0) {
+        uint8_t *cursor = arena + arena_size;
+        for (int i = nblocks - 1; i >= stop_up; i--) { cursor -= blocks[i].size; arena_move(&blocks[i], cursor); }
     }
 }
 
@@ -598,7 +627,7 @@ static void *arena_alloc(size_t size, PlatTexture *owner) {
         if (attempt || arena_size - used < size || in_frame) return NULL;
         if (gpu_pending) sceGuSync(0, 0);
         free_deferred();
-        arena_compact();
+        arena_make_room(size);
         printf("[memory] big-texture region compacted\n");
     }
     return NULL;
@@ -610,6 +639,19 @@ long plat_reserved_free(void) {
     long used = 0;
     for (int i = 0; i < nblocks; i++) used += (long)blocks[i].size;
     return arena ? (long)arena_size - used : 0;
+}
+
+void *plat_temp_alloc(size_t size) {
+    void *p = malloc(size);
+    if (!p && size >= ARENA_MIN && !in_frame) p = arena_alloc(size, NULL); // (no owner: nothing points at it)
+    return p;
+}
+
+static void arena_free(void *p);
+void plat_temp_free(void *p) {
+    if (!p) return;
+    if (in_arena(p)) arena_free(p);
+    else free(p);
 }
 
 static void arena_free(void *p) {
@@ -785,7 +827,12 @@ static void cpu_access(PlatTexture *t) {
     }
 }
 
+static int next_uncleared;
+void plat_tex_next_uncleared(void) { next_uncleared = 1; }
+
 PlatTexture *plat_tex_create16(int w, int h) {
+    int uncleared = next_uncleared;
+    next_uncleared = 0;
     PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     if (w < 1) w = 1;
@@ -799,7 +846,7 @@ PlatTexture *plat_tex_create16(int w, int h) {
         free(t);
         return NULL;
     }
-    memset(t->px16, 0, size);
+    if (!uncleared) memset(t->px16, 0, size);
     t->dirty = 1;
     tex_link(t);
     return t;
@@ -814,6 +861,8 @@ uint16_t *plat_tex_pixels16(PlatTexture *t, int *stride) {
 }
 
 PlatTexture *plat_tex_create(int w, int h) {
+    int uncleared = next_uncleared;
+    next_uncleared = 0;
     PlatTexture *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     if (w < 1) w = 1;
@@ -827,7 +876,7 @@ PlatTexture *plat_tex_create(int w, int h) {
         free(t);
         return NULL;
     }
-    memset(t->px, 0, size);
+    if (!uncleared) memset(t->px, 0, size);
     t->dirty = 1;
     t->version = 0;
     tex_link(t);

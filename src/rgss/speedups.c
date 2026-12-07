@@ -1777,6 +1777,111 @@ static mrb_value tile_events_m(mrb_state *mrb, mrb_value self) {
     return out;
 }
 
+// --- Game_Interpreter ------------------------------------------------------------
+
+static mrb_sym sym_list_iv, sym_index_iv, sym_indent_iv2, sym_params_iv, sym_branch_iv, sym_command_skip,
+    sym_ruby_command_skip;
+static struct RClass *event_command_class;
+
+// command_skip: @index += 1 while @list[@index + 1].indent > @indent
+// FALSE (with @index where the loop got to) when something isn't as expected:
+// the Ruby original then carries on from there (and raises the same way).
+static mrb_bool command_skip_fast(mrb_state *mrb, mrb_value self) {
+    mrb_value list = IVGET(mrb, self, sym_list_iv), idxv = IVGET(mrb, self, sym_index_iv),
+              indv = IVGET(mrb, self, sym_indent_iv2);
+    if (!mrb_array_p(list) || !mrb_integer_p(idxv) || !mrb_integer_p(indv)) return FALSE;
+    if (!event_command_class) event_command_class = mrb_class_get_under(mrb, mrb_module_get(mrb, "RPG"), "EventCommand");
+    mrb_int idx = mrb_integer(idxv), ind = mrb_integer(indv);
+    mrb_bool ok = TRUE;
+    for (;;) {
+        mrb_int j = idx + 1;
+        mrb_value e = j >= 0 && j < RARRAY_LEN(list) ? RARRAY_PTR(list)[j] : mrb_nil_value();
+        if (mrb_immediate_p(e) || mrb_class(mrb, e) != event_command_class) { ok = FALSE; break; }
+        mrb_value ei = IVGET(mrb, e, sym_indent_iv2);
+        if (!mrb_integer_p(ei)) { ok = FALSE; break; }
+        if (mrb_integer(ei) <= ind) break;
+        idx = j;
+    }
+    if (idx != mrb_integer(idxv)) IVSET(mrb, self, sym_index_iv, mrb_int_value(mrb, idx));
+    return ok;
+}
+
+static mrb_value command_skip_m(mrb_state *mrb, mrb_value self) {
+    if (!command_skip_fast(mrb, self)) return mrb_funcall_argv(mrb, self, sym_ruby_command_skip, 0, NULL);
+    return mrb_nil_value();
+}
+
+// __rgss_command_111_fast: command_111 for switch and variable conditions
+// (@params[0] 0 and 1); nil, having changed nothing, for anything else.
+static mrb_value command_111_fast(mrb_state *mrb, mrb_value self) {
+    mrb_value params = IVGET(mrb, self, sym_params_iv), branch = IVGET(mrb, self, sym_branch_iv),
+              indent = IVGET(mrb, self, sym_indent_iv2);
+    if (!mrb_array_p(params) || RARRAY_LEN(params) < 3 || !mrb_hash_p(branch) || !mrb_integer_p(indent))
+        return mrb_nil_value();
+    mrb_value *pp = RARRAY_PTR(params);
+    mrb_bool result = FALSE;
+    if (mrb_integer_p(pp[0]) && mrb_integer(pp[0]) == 0) { // switch: $game_switches[id] == (@params[2] == 0)
+        mrb_value v;
+        if (!mrb_integer_p(pp[1]) || !mrb_integer_p(pp[2]) || !switch_get(mrb, mrb_integer(pp[1]), &v))
+            return mrb_nil_value();
+        mrb_bool want = mrb_integer(pp[2]) == 0;
+        if (mrb_true_p(v)) result = want;
+        else if (mrb_false_p(v)) result = !want;
+        else return mrb_nil_value(); // (some other value: its == decides)
+    } else if (mrb_integer_p(pp[0]) && mrb_integer(pp[0]) == 1) { // variable
+        if (RARRAY_LEN(params) < 5 || !mrb_integer_p(pp[1]) || !mrb_integer_p(pp[2]) || !mrb_integer_p(pp[4]))
+            return mrb_nil_value();
+        if (mrb_integer(pp[2]) != 0 && !mrb_integer_p(pp[3])) return mrb_nil_value();
+        mrb_value gv = GVGET(mrb, sym_game_variables);
+        if (!is_original(mrb, gv, O_VAR_GET)) return mrb_nil_value();
+        mrb_value v1 = variable(mrb, mrb_integer(pp[1]));
+        mrb_value v2 = mrb_integer(pp[2]) == 0 ? pp[3] : variable(mrb, mrb_integer(pp[3]));
+        Num a, b;
+        if (!to_num(v1, &a) || !to_num(v2, &b)) return mrb_nil_value();
+        mrb_bool eq = (a.is_int && b.is_int) ? a.i == b.i : a.f == b.f;
+        switch (mrb_integer(pp[4])) {
+        case 0: result = eq; break;
+        case 1: result = !num_lt(a, b); break;
+        case 2: result = num_le(a, b); break;
+        case 3: result = !num_le(a, b); break;
+        case 4: result = num_lt(a, b); break;
+        case 5: result = !eq; break;
+        default: result = FALSE;
+        }
+        if (!a.is_int || !b.is_int) { // (NaN compares false every way: leave floats' >= / > to Ruby)
+            mrb_int op = mrb_integer(pp[4]);
+            if (op == 1 || op == 3) return mrb_nil_value();
+        }
+    } else {
+        return mrb_nil_value();
+    }
+    mrb_hash_set(mrb, branch, indent, mrb_bool_value(result)); // @branch[@indent] = result
+    if (!result) { // command_skip if !@branch[@indent]
+        if (is_native(mrb, self, sym_command_skip, command_skip_m)) command_skip_m(mrb, self);
+        else mrb_funcall_argv(mrb, self, sym_command_skip, 0, NULL);
+    }
+    return mrb_true_value();
+}
+
+// __rgss_command_name(code) -> :"command_#{code}" (send/respond_to? take either)
+static mrb_value command_name(mrb_state *mrb, mrb_value self) {
+    mrb_value code;
+    mrb_get_args(mrb, "o", &code);
+    static mrb_sym cache[1000];
+    if (mrb_integer_p(code) && mrb_integer(code) >= 0 && mrb_integer(code) < 1000) {
+        mrb_int c = mrb_integer(code);
+        if (!cache[c]) {
+            char buf[24];
+            snprintf(buf, sizeof buf, "command_%d", (int)c);
+            cache[c] = mrb_intern_cstr(mrb, buf);
+        }
+        return mrb_symbol_value(cache[c]);
+    }
+    mrb_value str = mrb_str_new_lit(mrb, "command_");
+    mrb_str_concat(mrb, str, mrb_obj_as_string(mrb, code));
+    return str;
+}
+
 // __rgss_alloc_counts -> array of objects allocated so far, by type (dev)
 extern uint32_t mrb_alloc_count[32];
 static mrb_value alloc_counts(mrb_state *mrb, mrb_value self) {
@@ -1836,6 +1941,7 @@ static mrb_value install_native(mrb_state *mrb, mrb_value self) {
         { "cao_update_self_movement", rgss_cao_self_movement, MRB_ARGS_NONE() },
         { "sym_update_self_movement", rgss_sym_self_movement, MRB_ARGS_NONE() },
         { "dash?", gp_dash_m, MRB_ARGS_NONE() },
+        { "command_skip", command_skip_m, MRB_ARGS_NONE() },
     };
     const char *n = mrb_sym_name(mrb, name);
     if (!key) key = n;
@@ -1941,6 +2047,8 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_c_sw1, "@switch1_id"); S(sym_c_sw2, "@switch2_id"); S(sym_c_var, "@variable_id");
     S(sym_c_val, "@variable_value"); S(sym_c_ssch, "@self_switch_ch");
     S(sym_first_z_iv, "@first_z_pos"); S(sym_name_iv, "@name"); S(sym_k_before_refresh, "k_before_refresh");
+    S(sym_list_iv, "@list"); S(sym_index_iv, "@index"); S(sym_indent_iv2, "@indent"); S(sym_params_iv, "@params");
+    S(sym_branch_iv, "@branch"); S(sym_command_skip, "command_skip"); S(sym_ruby_command_skip, "__rgss_ruby_command_skip");
     S(sym_kure, "KURE"); S(sym_region_pass, "RegionPass"); S(sym_priority_type_c, "PRIORITY_TYPE");
 #undef S
     struct RClass *k = mrb->kernel_module;
@@ -1956,4 +2064,6 @@ void rgss_init_speedups(mrb_state *mrb) {
     mrb_define_method(mrb, k, "__rgss_update_sprites", update_sprites_m, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, k, "__rgss_refresh_events", refresh_events_m, MRB_ARGS_REQ(1));
     mrb_define_method(mrb, k, "__rgss_tile_events", tile_events_m, MRB_ARGS_REQ(1));
+    mrb_define_method(mrb, k, "__rgss_command_111_fast", command_111_fast, MRB_ARGS_NONE());
+    mrb_define_method(mrb, k, "__rgss_command_name", command_name, MRB_ARGS_REQ(1));
 }
