@@ -1455,26 +1455,21 @@ static mrb_bool event_far_idle(mrb_state *mrb, mrb_value self, const EvCtx *ctx)
     Num ac, ms;
     if (!iv_num(mrb, self, sym_anime_count, &ac) || !iv_num(mrb, self, sym_move_speed, &ms) || !ms.is_int) return FALSE;
     if (num_lt(num_int(18 - ms.i * 2), ac)) return FALSE; // (would change the pattern this frame)
-    // far from the screen center (the camera, which can be away from the player)
-    mrb_value gm = GVGET(mrb, sym_game_map), map;
-    if (!map_ctx(mrb, gm, &map) || !mctx.ok[0] || !mctx.ok[1]) return FALSE;
-    mrb_value st = IVGET(mrb, map, sym_scroll_type);
-    if (!mrb_integer_p(st) || mrb_integer(st) != 0) return FALSE; // (looping maps: the full way)
-    Num dx, dy;
-    if (!iv_num(mrb, gm, sym_display_x, &dx) || !iv_num(mrb, gm, sym_display_y, &dy)) return FALSE;
-    mrb_float ax = (mrb_float)mrb_integer(x) - dx.f - (mrb_float)(plat_game_w / 2 / 32);
-    mrb_float ay = (mrb_float)mrb_integer(y) - dy.f - (mrb_float)(plat_game_h / 2 / 32);
+    // far from the screen center (the camera, which can be away from the player),
+    // measured like near_the_screen? does: $game_map.adjust_x/y (looping maps wrap)
+    mrb_value gm = GVGET(mrb, sym_game_map);
+    Num adx, ady;
+    if (!adjust(mrb, gm, num_int(mrb_integer(x)), 0, &adx) || !adjust(mrb, gm, num_int(mrb_integer(y)), 1, &ady))
+        return FALSE;
+    mrb_float ax = adx.f - (mrb_float)(plat_game_w / 2 / 32);
+    mrb_float ay = ady.f - (mrb_float)(plat_game_h / 2 / 32);
     if (ax >= -14 && ax <= 14 && ay >= -10 && ay <= 10) return FALSE;
     // an enemy symbol: not chasing, and out of its reaction distance
     if (mrb_test(IVGET(mrb, self, sym_symbol_encount))) {
         if (mrb_test(IVGET(mrb, self, sym_forming))) return FALSE;
-        mrb_value pl = GVGET(mrb, sym_game_player);
-        if (!is_original(mrb, pl, A_X) || !is_original(mrb, pl, A_Y)) return FALSE;
-        mrb_value px = IVGET(mrb, pl, sym_x), py = IVGET(mrb, pl, sym_y);
         mrb_value r1 = IVGET(mrb, self, sym_rdist), r2 = IVGET(mrb, self, sym_rdist_dash);
-        if (!mrb_integer_p(px) || !mrb_integer_p(py) || !mrb_integer_p(r1) || !mrb_integer_p(r2)) return FALSE;
-        mrb_int ddx = mrb_integer(x) - mrb_integer(px), ddy = mrb_integer(y) - mrb_integer(py);
-        mrb_int dist = (ddx < 0 ? -ddx : ddx) + (ddy < 0 ? -ddy : ddy);
+        mrb_int dist; // distance_from_player (wraps on looping maps)
+        if (!mrb_integer_p(r1) || !mrb_integer_p(r2) || !dfp_fast(mrb, self, &dist)) return FALSE;
         mrb_int rmax = mrb_integer(r1) > mrb_integer(r2) + 1 ? mrb_integer(r1) : mrb_integer(r2) + 1;
         if (dist <= rmax) return FALSE;
     }
