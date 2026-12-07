@@ -568,6 +568,9 @@ static int load_rgi(const char *png_path, Bitmap *b) {
             unsigned long t1 = plat_time_us(), t2 = t1;
             rgss_rgi_alloc_us += t1 - t0;
             if (!tex || !comp) {
+                printf("[memory] no room for %s (%dx%d, %s): texture region %ld KB free\n", path, w, ht,
+                       !tex ? "pixels" : "file data", plat_reserved_free() / 1024);
+                plat_report_memory();
                 result = 2;
             } else if (fread(comp, 1, clen, f) == clen) {
                 t2 = plat_time_us();

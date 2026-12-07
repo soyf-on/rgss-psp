@@ -20,8 +20,13 @@
 static unsigned cur_mark = 1;
 
 // Keep images loaded or drawn from (copied into a window: faces, icons)
-// within this many frames (10 s): scripts reuse them.
+// within this many frames (10 s): scripts reuse them. When an allocation has
+// failed, only those of the last couple of frames (a script may be about to
+// use one): a battle right after another kept all of the first one's images
+// and a 4 MB animation then had no room.
 #define RECENT_FRAMES 600
+#define RECENT_FRAMES_FORCED 2
+static int forced_free;
 
 // Memory use (bytes) above which unused cached images get freed. PSP: the
 // heap is ~38 MB, 14 MB of it the big-texture region (counted as used, empty
@@ -66,7 +71,9 @@ int rgss_free_memory(mrb_state *mrb, int force) {
     if (!force && fruitless_at && before < fruitless_at + 1024 * 1024) return 0;
     rgss_bitmap_recent_clear();
     rgss_mark_all(mrb);
+    forced_free = force;
     mrb_value n = mrb_funcall(mrb, mrb_top_self(mrb), "__rgss_free_cache", 0);
+    forced_free = 0;
     if (mrb->exc) { // never let a cleanup problem crash the game
         mrb->exc = NULL;
         return 0;
@@ -88,7 +95,8 @@ int rgss_free_memory(mrb_state *mrb, int force) {
 static mrb_value bitmap_in_use(mrb_state *mrb, mrb_value self) {
     Bitmap *b = mrb_data_check_get_ptr(mrb, self, &rgss_bitmap_type);
     if (!b || b->disposed) return mrb_false_value();
-    return mrb_bool_value(b->use_mark == cur_mark || rgss_frames_total() - b->used_frame < RECENT_FRAMES);
+    return mrb_bool_value(b->use_mark == cur_mark ||
+                          rgss_frames_total() - b->used_frame < (forced_free ? RECENT_FRAMES_FORCED : RECENT_FRAMES));
 }
 
 // __rgss_report_memory: the [memory] line now (dev)
