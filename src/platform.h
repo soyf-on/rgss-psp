@@ -72,6 +72,10 @@ long plat_reserved_free(void);
 // when that has no piece big enough, from the big-texture region. Free it
 // before the next texture is created. NULL if neither has room.
 void *plat_temp_alloc(size_t size);
+// Set by the engine: when a big texture doesn't fit in the big-texture region,
+// called to free something kept there that isn't needed (returns 1 if it did).
+extern int (*plat_reserve_pressure)(void);
+
 void plat_temp_free(void *p);
 
 // Prints memory use to the log (for crash reports).
@@ -140,6 +144,8 @@ PlatTexture *plat_tex_create(int w, int h); // zero-filled (transparent); NULL i
 // one converts it to 32-bit first, so CPU drawing code needn't care;
 // plat_tex_pixels16 gives the raw 16-bit pixels (reading/filling only).
 PlatTexture *plat_tex_create16(int w, int h);
+// Whether a texture's pixels are in the big-texture region (0 on desktop).
+int plat_tex_in_reserve(PlatTexture *t);
 // The next plat_tex_create/create16 may skip zero-filling: the caller writes
 // every pixel (including the row padding) itself before it's used.
 void plat_tex_next_uncleared(void);

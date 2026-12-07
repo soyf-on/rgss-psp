@@ -30,10 +30,16 @@
 // decoding a PNG from the memory stick is slow on the PSP, so the decoded
 // pixels of an image loaded from a file and disposed unchanged are kept for a
 // while; loading the same file again takes them instead of decoding.
+// Images in the PSP's big-texture region (reserved for textures anyway) may
+// be bigger and take more room: when a new texture needs the space they go
+// first (plat_reserve_pressure). Battle animations are disposed after each
+// use and were loaded again (~150-400 ms) for the next attack.
 #define RECENT_MAX 16
-#define RECENT_BYTES (3L * 1024 * 1024)
+#define RECENT_BYTES (3L * 1024 * 1024)        // in the heap
 #define RECENT_ITEM_MAX (1L * 1024 * 1024)
-static struct { char *path; PlatTexture *tex; int w, h; long bytes; unsigned age; } recent[RECENT_MAX];
+#define RECENT_BIG_BYTES (10L * 1024 * 1024)   // in the big-texture region
+#define RECENT_BIG_ITEM_MAX (5L * 1024 * 1024)
+static struct { char *path; PlatTexture *tex; int w, h; long bytes; unsigned age; int big; } recent[RECENT_MAX];
 static unsigned recent_clock;
 
 static long tex_bytes_of(Bitmap *b) { return (long)b->tw * b->th * (plat_tex_is16(b->tex) ? 2 : 4); }
@@ -50,23 +56,36 @@ void rgss_bitmap_recent_clear(void) {
         if (recent[i].tex) recent_drop(i);
 }
 
+// Drops the oldest kept image in the big-texture region (plat_reserve_pressure).
+static int recent_drop_big(void) {
+    int old = -1;
+    for (int i = 0; i < RECENT_MAX; i++)
+        if (recent[i].tex && recent[i].big && (old < 0 || recent[i].age < recent[old].age)) old = i;
+    if (old < 0) return 0;
+    recent_drop(old);
+    return 1;
+}
+
 // Gives up b's texture: kept if it's an unchanged image from a file, else freed.
 static void release_tex(Bitmap *b) {
     if (b->tex) {
         long bytes = tex_bytes_of(b);
-        if (b->file && !b->modified && bytes <= RECENT_ITEM_MAX) {
-            long total = bytes;
+        int big = plat_tex_in_reserve(b->tex);
+        if (b->file && !b->modified && bytes <= (big ? RECENT_BIG_ITEM_MAX : RECENT_ITEM_MAX)) {
+            plat_reserve_pressure = recent_drop_big;
+            long total = bytes, limit = big ? RECENT_BIG_BYTES : RECENT_BYTES;
             int slot = -1;
             for (int i = 0; i < RECENT_MAX; i++) {
-                if (recent[i].tex) total += recent[i].bytes;
+                if (recent[i].tex) { if (recent[i].big == big) total += recent[i].bytes; }
                 else if (slot < 0) slot = i;
             }
-            while (total > RECENT_BYTES || slot < 0) { // make room: drop the oldest
+            while (total > limit || slot < 0) { // make room: drop the oldest (of the same kind, for the total)
                 int old = -1;
                 for (int i = 0; i < RECENT_MAX; i++)
-                    if (recent[i].tex && (old < 0 || recent[i].age < recent[old].age)) old = i;
+                    if (recent[i].tex && (slot < 0 || recent[i].big == big) &&
+                        (old < 0 || recent[i].age < recent[old].age)) old = i;
                 if (old < 0) break;
-                total -= recent[old].bytes;
+                if (recent[old].big == big) total -= recent[old].bytes;
                 recent_drop(old);
                 if (slot < 0) slot = old;
             }
@@ -75,6 +94,7 @@ static void release_tex(Bitmap *b) {
             recent[slot].w = b->width;
             recent[slot].h = b->height;
             recent[slot].bytes = bytes;
+            recent[slot].big = big;
             recent[slot].age = ++recent_clock;
             b->file = NULL;
         } else {
@@ -494,9 +514,15 @@ static void rgp_open(void) {
 }
 
 // Positions `rgp` at the .rgi for this path's image; 0 if the archive hasn't it.
+static struct RgpEntry *rgp_find(const char *rgi_path);
 static int rgp_seek(const char *rgi_path) {
+    struct RgpEntry *e = rgp_find(rgi_path);
+    return e && fseek(rgp, (long)e->off, SEEK_SET) == 0;
+}
+
+static struct RgpEntry *rgp_find(const char *rgi_path) {
     if (!rgp_tried) rgp_open();
-    if (!rgp) return 0;
+    if (!rgp) return NULL;
     char key[520];
     size_t k = 0;
     for (const char *s = rgi_path; *s && k < sizeof key - 1; s++) {
@@ -510,8 +536,7 @@ static int rgp_seek(const char *rgi_path) {
     }
     key[k] = '\0';
     struct RgpEntry probe = { key, 0, 0 };
-    struct RgpEntry *e = bsearch(&probe, rgp_index, (size_t)rgp_n, sizeof *rgp_index, rgp_cmp);
-    return e && fseek(rgp, (long)e->off, SEEK_SET) == 0;
+    return bsearch(&probe, rgp_index, (size_t)rgp_n, sizeof *rgp_index, rgp_cmp);
 }
 
 static int load_rgi(const char *png_path, Bitmap *b) {
@@ -614,6 +639,20 @@ static int load_other(const char *path, Bitmap *b) {
 static const char *find_image(const char *path, char *buf, size_t n) {
     static const char *exts[] = { "", ".png", ".jpg", ".bmp" };
     char tmp[512];
+    // In Graphics.rgp (made from those files): no folder to search. A folder
+    // read from the memory stick the first time costs ~50-150 ms.
+    for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++) {
+        size_t len = (size_t)snprintf(tmp, sizeof tmp, "%s%s", path, exts[i]);
+        if (len < 5 || len >= sizeof tmp || len >= n) continue;
+        const char *e = tmp + len - 4;
+        if (strcasecmp(e, ".png") && strcasecmp(e, ".jpg") && strcasecmp(e, ".bmp")) continue;
+        char rgi[520];
+        snprintf(rgi, sizeof rgi, "%.*s.rgi", (int)(len - 4), tmp);
+        if (rgp_find(rgi)) {
+            memcpy(buf, tmp, len + 1);
+            return buf;
+        }
+    }
     for (unsigned i = 0; i < sizeof exts / sizeof exts[0]; i++) {
         snprintf(tmp, sizeof tmp, "%s%s", path, exts[i]);
         const char *found = rgss_find_path(tmp, buf, n);

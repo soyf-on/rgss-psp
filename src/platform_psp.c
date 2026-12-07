@@ -677,8 +677,17 @@ static void tex_free(void *p) {
 
 // Texture pixel memory: big ones in the region, others (or when it's full)
 // in the heap, compacting if needed.
+int (*plat_reserve_pressure)(void);
+int plat_tex_in_reserve(PlatTexture *t) { return in_arena(tex_mem(t)); }
+
 static void *tex_alloc(size_t size, PlatTexture *owner) {
     void *p = size >= ARENA_MIN ? arena_alloc(size, owner) : NULL;
+    // full: drop kept (disposed) images there first, rather than use the heap
+    while (!p && size >= ARENA_MIN && !in_frame && plat_reserve_pressure && plat_reserve_pressure()) {
+        if (gpu_pending) sceGuSync(0, 0);
+        free_deferred();
+        p = arena_alloc(size, owner);
+    }
     if (!p) p = memalign(16, size);
     for (int pass = 0; !p && pass < 3 && compact_textures() > 0; pass++) p = memalign(16, size);
     return p;

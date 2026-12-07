@@ -63,6 +63,8 @@ static const char *shot_path;
 int plat_deterministic;
 long plat_reserved_free(void) { return 0; }
 void *plat_temp_alloc(size_t size) { return malloc(size); }
+int (*plat_reserve_pressure)(void);
+int plat_tex_in_reserve(PlatTexture *t) { (void)t; return 0; }
 void plat_temp_free(void *p) { free(p); }
 void plat_sleep_us(unsigned long us) { SDL_Delay((Uint32)((us + 999) / 1000)); }
 static long shot_frames[64], frame_no;

@@ -2,10 +2,10 @@
 #define _DEFAULT_SOURCE
 // Pre-decodes a game's PNG images for the PSP build (part of the converter).
 //
-//   cc -O2 tools/imgpack.c -lpng -llz4 -o build/imgpack
+//   cc -O2 tools/imgpack.c -lpng -llz4 -lm -o build/imgpack
 //   build/imgpack GAME_DIR          (a copy of the game, never the Steam folder)
 //
-// For every Graphics/**/*.png it writes <name>.rgi next to it: the pixels
+// For every Graphics/**/*.png (and .jpg/.bmp) it writes <name>.rgi next to it: the pixels
 // exactly as the engine's PNG loader (src/rgss/bitmap.c) would produce them
 // -- 16-bit 5551 for images whose pixels are all fully opaque or fully
 // transparent (except titles, parallaxes, pictures and battlebacks), else
@@ -26,6 +26,15 @@
 #include <string.h>
 #include <sys/stat.h>
 
+// JPEG/BMP: decoded the way the engine decodes them (stb_image, the same
+// settings as src/rgss/bitmap.c), always 32-bit like its loader for them.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_NO_STDIO
+#include "../vendor/stb/stb_image.h"
+
 static int packed, skipped, failed;
 
 static uint16_t px_to16(uint32_t p) { // same as plat_px_to16 (src/platform.h)
@@ -34,6 +43,27 @@ static uint16_t px_to16(uint32_t p) { // same as plat_px_to16 (src/platform.h)
 
 static void put16(unsigned char *p, unsigned v) { p[0] = v & 0xFF; p[1] = v >> 8; }
 static void put32(unsigned char *p, unsigned long v) { put16(p, v & 0xFFFF); put16(p + 2, (v >> 16) & 0xFFFF); }
+
+static int write_rgi(unsigned char *rgba, unsigned w, unsigned h, int allow16, const char *out_path);
+
+static int pack_other(const char *path, const char *out_path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *file = len > 0 ? malloc((size_t)len) : NULL;
+    int ok = file && fread(file, 1, (size_t)len, f) == (size_t)len;
+    fclose(f);
+    int w, h, comp;
+    unsigned char *img = ok ? stbi_load_from_memory(file, (int)len, &w, &h, &comp, 4) : NULL;
+    free(file);
+    if (!img) return 0;
+    unsigned char *rgba = malloc((size_t)w * h * 4); // (write_rgi frees it)
+    memcpy(rgba, img, (size_t)w * h * 4);
+    stbi_image_free(img);
+    return write_rgi(rgba, (unsigned)w, (unsigned)h, 0, out_path);
+}
 
 static int pack(const char *png_path, const char *out_path) {
     FILE *f = fopen(png_path, "rb");
@@ -86,6 +116,13 @@ static int pack(const char *png_path, const char *out_path) {
     lower[n] = '\0';
     int allow16 = !strstr(lower, "titles") && !strstr(lower, "parallaxes") && !strstr(lower, "pictures") &&
                   !strstr(lower, "battlebacks") && !interlaced;
+    return write_rgi(rgba, w, h, allow16, out_path);
+}
+
+// The pixels (freed here) as an .rgi: 16-bit if allowed and every pixel is
+// fully opaque or fully transparent, else 32-bit.
+static int write_rgi(unsigned char *rgba, unsigned w, unsigned h, int allow16, const char *out_path) {
+    unsigned char *raw = NULL, *comp = NULL;
     if (allow16)
         for (size_t i = 0; i < (size_t)w * h; i++) {
             unsigned a = rgba[i * 4 + 3];
@@ -95,8 +132,8 @@ static int pack(const char *png_path, const char *out_path) {
     unsigned stride = (w + 15) & ~15u;
     size_t raw_size = (size_t)stride * h * bpp;
     raw = calloc(1, raw_size);
-    for (png_uint_32 y = 0; y < h; y++)
-        for (png_uint_32 x = 0; x < w; x++) {
+    for (unsigned y = 0; y < h; y++)
+        for (unsigned x = 0; x < w; x++) {
             const unsigned char *s = rgba + ((size_t)y * w + x) * 4;
             unsigned char *d = raw + ((size_t)y * stride + x) * bpp;
             if (bpp == 4) memcpy(d, s, 4);
@@ -133,12 +170,14 @@ static int visit(const char *path, const struct stat *st, int kind, struct FTW *
     (void)ftw;
     if (kind != FTW_F) return 0;
     size_t len = strlen(path);
-    if (len < 5 || strcasecmp(path + len - 4, ".png") != 0) return 0;
+    if (len < 5) return 0;
+    int png = strcasecmp(path + len - 4, ".png") == 0;
+    if (!png && strcasecmp(path + len - 4, ".jpg") != 0 && strcasecmp(path + len - 4, ".bmp") != 0) return 0;
     char out[1100];
     snprintf(out, sizeof out, "%.*s.rgi", (int)(len - 4), path);
     struct stat ost;
     if (stat(out, &ost) == 0 && ost.st_mtime >= st->st_mtime) { skipped++; return 0; }
-    if (pack(path, out)) packed++;
+    if (png ? pack(path, out) : pack_other(path, out)) packed++;
     else { failed++; fprintf(stderr, "can't pack %s\n", path); }
     return 0;
 }
