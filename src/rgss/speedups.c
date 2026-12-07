@@ -131,6 +131,7 @@ enum {
     O_EV_WRAPPER, // Game_Event#update as ruby/speedups.rb makes it (__rgss_event_update + interpreter)
     // Game_Map#refresh: Game_Event#refresh and what it calls, Game_SelfSwitches#[], tile? (both versions)
     O_GE_REFRESH, O_GE_FPP, O_GE_COND, O_SS_GET, O_TILE, O_TILE_C,
+    O_GE_REFRESH_RG, O_REAL_FIRST_Z, // the region-passage script's Game_Event#refresh (+ real_first_z)
     O_COUNT
 };
 static const char *const slot_names[O_COUNT] = {
@@ -155,6 +156,7 @@ static const char *const slot_names[O_COUNT] = {
     "ge_update", "gc_update_sym", "check_event_trigger_auto",
     "ev_wrapper",
     "ge_refresh", "find_proper_page", "conditions_met?", "self_switches_get", "tile?", "tile_c",
+    "ge_refresh_region", "real_first_z",
 };
 static mrb_method_t orig[O_COUNT];
 static uint32_t notes_gen; // bumped when an original is recorded (cached answers depend on them)
@@ -1658,11 +1660,69 @@ static mrb_bool page_ok(mrb_state *mrb, mrb_value ev, mrb_value page) {
     return TRUE;
 }
 
+// The region-passage script's real_first_z (its regexp match only sets $~
+// inside that method, so leaving it out changes nothing):
+//   unless @event.name
+//     (sets @first_z_pos; then @event.name.match raises: left to Ruby)
+//   end
+//   @event.name.match(/<Z座標\s?(\d+)\s?>/)
+//   @first_z_pos = 90 + @priority_type * 10 if KURE::RegionPass::PRIORITY_TYPE == 0
+//   @first_z_pos = @priority_type * 100 if KURE::RegionPass::PRIORITY_TYPE == 1
+//   return unless $1
+//   @first_z_pos = $1.to_i
+static mrb_sym sym_first_z_iv, sym_name_iv, sym_k_before_refresh, sym_kure, sym_region_pass, sym_priority_type_c;
+static int is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+static mrb_bool real_first_z(mrb_state *mrb, mrb_value ev) {
+    mrb_value e = IVGET(mrb, ev, sym_event_iv);
+    if (mrb_immediate_p(e)) return FALSE;
+    mrb_value name = IVGET(mrb, e, sym_name_iv), pr = IVGET(mrb, ev, sym_priority_type);
+    if (!mrb_string_p(name) || !mrb_integer_p(pr)) return FALSE;
+    mrb_value kure = mrb_const_get(mrb, mrb_obj_value(mrb->object_class), sym_kure);
+    if (!mrb_class_p(kure) && !mrb_module_p(kure)) return FALSE;
+    mrb_value rp = mrb_const_get(mrb, kure, sym_region_pass);
+    if (!mrb_class_p(rp) && !mrb_module_p(rp)) return FALSE;
+    mrb_value type = mrb_const_get(mrb, rp, sym_priority_type_c);
+    // the first match of <Z座標\s?(\d+)\s?> (no backtracking can change it)
+    const char *str = RSTRING_PTR(name), *tag = "<Z\xe5\xba\xa7\xe6\xa8\x99"; // "<Z座標"
+    mrb_int len = RSTRING_LEN(name), tl = 7, num = -1;
+    for (mrb_int i = 0; i + tl <= len && num < 0; i++) {
+        if (memcmp(str + i, tag, (size_t)tl) != 0) continue;
+        mrb_int j = i + tl;
+        if (j < len && is_space(str[j])) j++;
+        mrb_int d0 = j;
+        while (j < len && str[j] >= '0' && str[j] <= '9') j++;
+        if (j == d0) continue;
+        if (j - d0 > 9) return FALSE; // (a huge number: left to Ruby)
+        mrb_int k = j;
+        if (k < len && is_space(str[k])) k++;
+        if (k < len && str[k] == '>') {
+            num = 0;
+            for (mrb_int q = d0; q < j; q++) num = num * 10 + (str[q] - '0');
+        }
+    }
+    mrb_int p = mrb_integer(pr);
+    if (mrb_integer_p(type) && mrb_integer(type) == 0) IVSET(mrb, ev, sym_first_z_iv, mrb_int_value(mrb, 90 + p * 10));
+    else if (mrb_integer_p(type) && mrb_integer(type) == 1) IVSET(mrb, ev, sym_first_z_iv, mrb_int_value(mrb, p * 100));
+    else if (!mrb_integer_p(type) && !mrb_float_p(type)) return FALSE; // (== 0 of something else: left to Ruby)
+    else if (mrb_float_p(type) && (mrb_float(type) == 0 || mrb_float(type) == 1)) return FALSE;
+    if (num >= 0) IVSET(mrb, ev, sym_first_z_iv, mrb_int_value(mrb, num));
+    return TRUE;
+}
+
 // Game_Event#refresh:
 //   new_page = @erased ? nil : find_proper_page   (@event.pages.reverse.find {|page| conditions_met?(page) })
 //   setup_page(new_page) if !new_page || new_page != @page
+// or the region-passage script's: that (as k_before_refresh), then real_first_z.
 static void event_refresh(mrb_state *mrb, mrb_value ev) {
-    if (!(is_original(mrb, ev, O_GE_REFRESH) && is_original(mrb, ev, O_GE_FPP) && is_original(mrb, ev, O_GE_COND))) {
+    mrb_bool region = FALSE;
+    if (!is_original(mrb, ev, O_GE_REFRESH)) {
+        region = is_original(mrb, ev, O_GE_REFRESH_RG) && is_method(mrb, ev, sym_k_before_refresh, O_GE_REFRESH);
+        if (!region) {
+            mrb_funcall_argv(mrb, ev, orig_mid[O_GE_REFRESH], 0, NULL);
+            return;
+        }
+    }
+    if (!(is_original(mrb, ev, O_GE_FPP) && is_original(mrb, ev, O_GE_COND))) {
         mrb_funcall_argv(mrb, ev, orig_mid[O_GE_REFRESH], 0, NULL);
         return;
     }
@@ -1680,9 +1740,10 @@ static void event_refresh(mrb_state *mrb, mrb_value ev) {
         }
     }
     mrb_value cur = IVGET(mrb, ev, sym_page_iv);
-    if (mrb_test(page) && (mrb_obj_eq(mrb, page, cur) || !mrb_test(mrb_funcall_argv(mrb, page, sym_neq, 1, &cur))))
-        return;
-    mrb_funcall_argv(mrb, ev, sym_setup_page, 1, &page);
+    if (!(mrb_test(page) && (mrb_obj_eq(mrb, page, cur) || !mrb_test(mrb_funcall_argv(mrb, page, sym_neq, 1, &cur)))))
+        mrb_funcall_argv(mrb, ev, sym_setup_page, 1, &page);
+    if (region && !(is_original(mrb, ev, O_REAL_FIRST_Z) && real_first_z(mrb, ev)))
+        mrb_funcall_argv(mrb, ev, orig_mid[O_REAL_FIRST_Z], 0, NULL);
 }
 
 // __rgss_refresh_events(events) == events.each_value {|event| event.refresh }
@@ -1810,6 +1871,7 @@ void rgss_init_speedups(mrb_state *mrb) {
         "update", "update", "check_event_trigger_auto",
         "update",
         "refresh", "find_proper_page", "conditions_met?", "[]", "tile?", "tile?",
+        "refresh", "real_first_z",
     };
     for (int i = 0; i < O_COUNT; i++) orig_mid[i] = mrb_intern_cstr(mrb, real_names[i]);
     for (int i = 0; i < O_COUNT; i++) {
@@ -1878,6 +1940,8 @@ void rgss_init_speedups(mrb_state *mrb) {
     S(sym_c_ssv, "@self_switch_valid"); S(sym_c_itemv, "@item_valid"); S(sym_c_actorv, "@actor_valid");
     S(sym_c_sw1, "@switch1_id"); S(sym_c_sw2, "@switch2_id"); S(sym_c_var, "@variable_id");
     S(sym_c_val, "@variable_value"); S(sym_c_ssch, "@self_switch_ch");
+    S(sym_first_z_iv, "@first_z_pos"); S(sym_name_iv, "@name"); S(sym_k_before_refresh, "k_before_refresh");
+    S(sym_kure, "KURE"); S(sym_region_pass, "RegionPass"); S(sym_priority_type_c, "PRIORITY_TYPE");
 #undef S
     struct RClass *k = mrb->kernel_module;
     mrb_define_method(mrb, k, "__rgss_note_original", note_original, MRB_ARGS_ARG(2, 1));

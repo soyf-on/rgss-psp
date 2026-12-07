@@ -627,10 +627,17 @@ static const char *find_image(const char *path, char *buf, size_t n) {
 unsigned long rgss_image_load_us, rgss_image_loads, rgss_image_load_bytes;
 
 static void load_image_timed(mrb_state *mrb, Bitmap *b, const char *path);
+char rgss_slowest_load[64]; // (the slowest image load since the last [slow] report)
+unsigned long rgss_slowest_load_us;
 static void load_image(mrb_state *mrb, Bitmap *b, const char *path) {
     unsigned long t = plat_time_us();
     load_image_timed(mrb, b, path);
-    rgss_image_load_us += plat_time_us() - t;
+    unsigned long dt = plat_time_us() - t;
+    if (dt > rgss_slowest_load_us) {
+        rgss_slowest_load_us = dt;
+        snprintf(rgss_slowest_load, sizeof rgss_slowest_load, "%s", path);
+    }
+    rgss_image_load_us += dt;
     rgss_image_loads++;
     if (b->tex) rgss_image_load_bytes += (unsigned long)b->tw * b->th * (plat_tex_is16(b->tex) ? 2 : 4);
 }

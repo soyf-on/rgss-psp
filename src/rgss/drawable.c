@@ -20,14 +20,42 @@ static unsigned next_id;
 static struct { void (*fn)(mrb_state *, Drawable *, int, int); const char *name; unsigned long us, n, gpu_us; } kinds[KINDS];
 // GPU markers of the last profiled frame: marks 2i/2i+1 around a drawable of kind mark_kind[i]
 static unsigned char mark_kind[127];
+static char mark_what[127][48]; // its image and size (the costliest ones are reported)
 static int marks_n, marks_pending;
+static struct { unsigned long us; unsigned char kind; char what[48]; } top_gpu[3]; // since the last report
+
+// "name WxH" of the first bitmap a drawable shows, and its size on screen
+static void describe(mrb_state *mrb, Drawable *d, char *out, size_t n) {
+    extern Bitmap *rgss_mark_probe;
+    extern int rgss_mark_probing;
+    out[0] = '\0';
+    rgss_mark_probe = NULL;
+    if (d->mark) { rgss_mark_probing = 1; d->mark(mrb, d); rgss_mark_probing = 0; }
+    Bitmap *b = rgss_mark_probe;
+    const char *name = b && b->file ? b->file : "(drawn)";
+    const char *slash = strrchr(name, '/');
+    if (slash) name = slash + 1;
+    RRect r = { 0, 0, 0, 0 };
+    if (d->bounds) d->bounds(d, &r);
+    if (b) snprintf(out, n, "%.20s %dx%d on %dx%d", name, b->width, b->height, r.width, r.height);
+}
 
 static void collect_gpu_marks(void) { // (that frame has finished drawing by now)
     if (!marks_pending) return;
     marks_pending = 0;
     for (int i = 0; i < marks_n; i++) {
         unsigned long a = plat_gpu_mark_time(2 * i), b = plat_gpu_mark_time(2 * i + 1);
-        if (a && b && b >= a && b - a < 100000) kinds[mark_kind[i]].gpu_us += b - a;
+        if (a && b && b >= a && b - a < 100000) {
+            kinds[mark_kind[i]].gpu_us += b - a;
+            int slot = -1; // (the 3 costliest single draws)
+            for (int k = 0; k < 3; k++)
+                if (b - a > top_gpu[k].us && (slot < 0 || top_gpu[k].us < top_gpu[slot].us)) slot = k;
+            if (slot >= 0) {
+                top_gpu[slot].us = b - a;
+                top_gpu[slot].kind = mark_kind[i];
+                memcpy(top_gpu[slot].what, mark_what[i], sizeof top_gpu[slot].what);
+            }
+        }
     }
 }
 int rgss_drawprof_on;
@@ -49,6 +77,14 @@ void rgss_drawprof_report(void) {
             printf(" %s %.2f ms (%lu, gpu %.2f ms)", kinds[i].name, kinds[i].us / 1000.0 / drawprof_frames,
                    kinds[i].n / drawprof_frames, kinds[i].gpu_us / 1000.0 / drawprof_frames);
     printf("\n");
+    if (top_gpu[0].us || top_gpu[1].us || top_gpu[2].us) {
+        printf("[draw] costliest on gpu:");
+        for (int k = 0; k < 3; k++)
+            if (top_gpu[k].us)
+                printf(" %s %.2f ms [%s];", kinds[top_gpu[k].kind].name, top_gpu[k].us / 1000.0, top_gpu[k].what);
+        printf("\n");
+    }
+    memset(top_gpu, 0, sizeof top_gpu);
     for (int i = 0; i < KINDS; i++) kinds[i].us = kinds[i].n = kinds[i].gpu_us = 0;
     drawprof_frames = 0;
 }
@@ -230,7 +266,7 @@ static void draw_one(mrb_state *mrb, Drawable *d, int off_x, int off_y) {
     }
     unsigned long t = plat_time_us();
     int m = marks_n < 127 ? marks_n++ : -1;
-    if (m >= 0) { mark_kind[m] = d->kind; plat_gpu_mark(2 * m); }
+    if (m >= 0) { mark_kind[m] = d->kind; describe(mrb, d, mark_what[m], sizeof mark_what[m]); plat_gpu_mark(2 * m); }
     d->draw(mrb, d, off_x, off_y);
     if (m >= 0) plat_gpu_mark(2 * m + 1);
     kinds[d->kind].us += plat_time_us() - t;

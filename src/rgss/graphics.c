@@ -43,6 +43,11 @@ static void perf_frame(unsigned long t_start, unsigned long t_drawn, unsigned lo
                    (rgss_rgi_bytes - p_b) / 1024, (rgss_rgi_read_us - p_rd) / 1000, (rgss_rgi_lz4_us - p_lz) / 1000,
                    (rgss_rgi_alloc_us - p_al) / 1000, rgss_load_frees - p_fn, (rgss_load_free_us - p_fu) / 1000,
                    (rgss_rgi_open_us - p_op) / 1000, (rgss_rgi_total_us - p_tt) / 1000);
+        extern char rgss_slowest_load[64];
+        extern unsigned long rgss_slowest_load_us;
+        if (script > 100000 && rgss_image_loads != p_n)
+            printf("[slow]   slowest: %s %lu ms\n", rgss_slowest_load, rgss_slowest_load_us / 1000);
+        rgss_slowest_load_us = 0; // (a slow frame's loads all happen in that frame)
         p_op = rgss_rgi_open_us; p_tt = rgss_rgi_total_us;
         p_fu = rgss_load_free_us; p_fn = rgss_load_frees; p_fi = rgss_find_us;
         p_n = rgss_image_loads; p_us = rgss_image_load_us; p_rd = rgss_rgi_read_us; p_lz = rgss_rgi_lz4_us;

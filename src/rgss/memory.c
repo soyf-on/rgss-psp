@@ -45,7 +45,12 @@ static long memory_used(void) {
 #endif
 }
 
-void rgss_mark_bitmap(Bitmap *b) { b->use_mark = cur_mark; }
+Bitmap *rgss_mark_probe; // (diagnostics: drawable.c asks a drawable for its first bitmap)
+int rgss_mark_probing;
+void rgss_mark_bitmap(Bitmap *b) {
+    if (rgss_mark_probing) { if (!rgss_mark_probe) rgss_mark_probe = b; return; }
+    b->use_mark = cur_mark;
+}
 
 void rgss_mark_all(mrb_state *mrb) {
     cur_mark++;
@@ -86,6 +91,13 @@ static mrb_value bitmap_in_use(mrb_state *mrb, mrb_value self) {
     return mrb_bool_value(b->use_mark == cur_mark || rgss_frames_total() - b->used_frame < RECENT_FRAMES);
 }
 
+// __rgss_report_memory: the [memory] line now (dev)
+static mrb_value report_memory_m(mrb_state *mrb, mrb_value self) {
+    plat_report_memory();
+    return mrb_nil_value();
+}
+
 void rgss_init_memory(mrb_state *mrb) {
+    mrb_define_method(mrb, mrb->kernel_module, "__rgss_report_memory", report_memory_m, MRB_ARGS_NONE());
     mrb_define_method(mrb, mrb_class_get(mrb, "Bitmap"), "__in_use?", bitmap_in_use, MRB_ARGS_NONE());
 }

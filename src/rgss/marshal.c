@@ -737,16 +737,20 @@ static mrb_value k_load_data(mrb_state *mrb, mrb_value self) {
     }
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *buf = n > 0 ? malloc((size_t)n) : NULL;
-    size_t got = buf ? fread(buf, 1, (size_t)n, f) : 0;
     fclose(f);
-    if (!buf || got != (size_t)n) {
-        free(buf);
-        mrb_raisef(mrb, E_RUNTIME_ERROR, "can't read %s", path);
-    }
-    mrb_value s = mrb_str_new(mrb, buf, (size_t)n); // copy so the buffer can be freed before parsing
-    free(buf);
+    // Into a Ruby string (no second copy). When memory is short (no room for
+    // the file and the objects made from it, ~4x its size), free unused cached
+    // images and collect first: after a few busy maps a map could otherwise
+    // fail to load ("can't read Data/MapNNN.rvdata2" / NoMemoryError). Data
+    // files load during transfers and scene changes, behind a fade.
+    void *probe = n > 0 ? malloc((size_t)n * 4) : NULL;
+    if (n > 0 && !probe) rgss_free_memory(mrb, 1);
+    free(probe);
+    mrb_value s = mrb_str_new(mrb, NULL, n > 0 ? (size_t)n : 0); // (mruby collects and retries on failure)
+    f = fopen(found, "rb");
+    size_t got = f && n > 0 ? fread(RSTRING_PTR(s), 1, (size_t)n, f) : 0;
+    if (f) fclose(f);
+    if (n <= 0 || got != (size_t)n) mrb_raisef(mrb, E_RUNTIME_ERROR, "can't read %s", path);
     return marshal_load_bytes(mrb, RSTRING_PTR(s), (size_t)RSTRING_LEN(s));
 }
 

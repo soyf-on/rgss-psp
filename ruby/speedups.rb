@@ -920,6 +920,20 @@ RUBY
 RUBY
   "self_switches_get" => [:Game_SelfSwitches, :[], "  def [](key)\n    @data[key] == true\n  end\n"],
   "tile?" => [:Game_CharacterBase, :tile?, "  # ● タイル判定\n  #--------------------------------------------------------------------------\n  def tile?\n    @tile_id > 0 && @priority_type == 0\n  end\n"],
+  "ge_refresh_region" => [:Game_Event, :refresh, "  alias k_before_refresh refresh\n  def refresh\n    k_before_refresh\n    real_first_z\n  end\n"],
+  "real_first_z" => [:Game_Event, :real_first_z, <<'RUBY'],
+  def real_first_z
+    unless @event.name
+      @first_z_pos = 90 + @priority_type * 10 if KURE::RegionPass::PRIORITY_TYPE == 0
+      @first_z_pos = @priority_type * 100 if KURE::RegionPass::PRIORITY_TYPE == 1
+    end
+    @event.name.match(/<Z座標\s?(\d+)\s?>/)
+      @first_z_pos = 90 + @priority_type * 10 if KURE::RegionPass::PRIORITY_TYPE == 0
+      @first_z_pos = @priority_type * 100 if KURE::RegionPass::PRIORITY_TYPE == 1
+    return unless $1
+    @first_z_pos = $1.to_i
+  end
+RUBY
   "tile_c" => [:Game_Character, :tile?, "class Game_Character\n  #--------------------------------------------------------------------------\n  # ○ タイル判定\n  #--------------------------------------------------------------------------\n  def tile?\n    @tile_id > 0 && @priority_type == 0\n  end\n"],
 }.each do |slot, (klass, meth, original)|
   __rgss_speedup(original) do
